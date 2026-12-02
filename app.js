@@ -4,7 +4,16 @@
  */
 'use strict';
 const CFG = window.HUHU_CONFIG || {};
-const API = (CFG.apiUrl || '').trim();
+/* 伺服器網址不寫在網站上：每台裝置第一次用「連線碼」連線後，存在這台裝置裡。 */
+const GAS_RE = /^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]{20,200})\/exec$/;
+function codeToUrl(code) {
+  code = String(code || '').trim().replace(/\s/g, '');
+  const m = code.match(/[#&]c=([A-Za-z0-9_-]+)/); if (m) code = m[1];
+  if (GAS_RE.test(code)) return code;
+  if (/^[A-Za-z0-9_-]{20,200}$/.test(code)) return `https://script.google.com/macros/s/${code}/exec`;
+  return '';
+}
+let API = (CFG.apiUrl || '').trim() || (() => { try { return localStorage.getItem('huhu-api') || ''; } catch (e) { return ''; } })();
 const app = document.getElementById('app');
 
 /* ---------- 小工具 ---------- */
@@ -283,13 +292,49 @@ VIEWS.welcome = () => `<div class="scr" style="padding-bottom:32px">
   <button class="btn ghost" onclick="F={name:'',pin:''};go('login')">我已經有帳號，登入</button>
   <button class="linkbtn" onclick="F={name:'',grade:1,goal:50};go('guest')">先試玩，不登入</button>
   <p class="note" style="text-align:center">有帳號的話，換手機或電腦都能接著玩。</p>`
-    : `<button class="btn" onclick="F={name:'',grade:1,goal:50};go('guest')">開始學習</button>
-  <p class="note" style="text-align:center">目前是離線版，進度只存在這台裝置。</p>`}
+    : `<button class="btn" onclick="F={code:''};go('connect')">輸入連線碼</button>
+  <button class="btn ghost" onclick="F={name:'',grade:1,goal:50};go('guest')">先試玩，不登入</button>
+  <p class="note" style="text-align:center">連線碼由家長或老師提供。連線後可以建立帳號，換裝置也能接著玩。</p>`}
 </div>`;
 const gradeChips = () => `<span class="lbl">你現在幾年級？</span><div class="chips">${GRADES.map((g, i) => `<button type="button" class="chip ${F.grade === i ? 'on' : ''}" onclick="F.grade=${i};render()">${g}</button>`).join('')}</div>`;
 const goalChips = () => `<span class="lbl">每天想拿幾點經驗值？</span><div class="chips">${[[30, '輕鬆 30'], [50, '剛好 50'], [100, '認真 100']].map(([n, l]) => `<button type="button" class="chip ${F.goal === n ? 'on' : ''}" onclick="F.goal=${n};render()">${l}</button>`).join('')}</div>`;
 const field = (id, label, attrs) => `<label class="lbl" for="${id}">${label}</label><input id="${id}" class="txt" value="${esc(F[id] || '')}" oninput="F['${id}']=this.value" ${attrs}>`;
 const backBtn = (to = 'welcome') => `<button class="linkbtn" style="align-self:flex-start" onclick="go('${to}')">← 返回</button>`;
+VIEWS.connect = () => `<div class="scr" style="padding-bottom:32px">${backBtn()}
+  <div class="speech">${cat('happy', 76)}<div class="bubble">請家長或老師給你連線連結、QR 碼或連線碼。</div></div>
+  <form class="card form" onsubmit="event.preventDefault();doConnect()">
+   <label class="lbl" for="code">連線碼</label>
+   <textarea id="code" class="txt" rows="3" style="resize:vertical;font-size:15px" placeholder="貼上連線碼或連線連結" oninput="F.code=this.value" autocomplete="off" spellcheck="false">${esc(F.code || '')}</textarea>
+   ${formErr ? `<div class="err" role="alert">${esc(formErr)}</div>` : ''}
+   <button class="btn" type="submit" ${busy ? 'disabled' : ''}>${busy ? '連線中…' : '連線'}</button>
+  </form>
+  <p class="note">只要在這台裝置連線一次，之後打開就會自動連上。用手機相機掃 QR 碼也可以。</p></div>`;
+async function connectWith(url) {
+  const prev = API; API = url;
+  try { const r = await api('ping'); if (r && r.ok && r.service === 'huhu') { try { localStorage.setItem('huhu-api', url); } catch (e) { } return true; } }
+  catch (e) { }
+  API = prev; return false;
+}
+async function doConnect() {
+  const url = codeToUrl(F.code);
+  if (!url) return fail('連線碼格式不對，請確認有沒有複製完整。');
+  busy = true; formErr = ''; render();
+  if (await connectWith(url)) { busy = false; SYNC = 'ok'; loadRemoteContent(); go('welcome'); }
+  else fail('連不上，請確認連線碼正確、網路有通，或請家長確認後台已部署。');
+}
+function disconnect() {
+  if (SESSION) logout();
+  API = ''; try { localStorage.removeItem('huhu-api'); } catch (e) { }
+  SYNC = 'local'; confirmReset = false; go(S.started ? 'parent' : 'welcome');
+}
+function showQR() {
+  const box = document.getElementById('qr'); if (!box) return;
+  const link = location.origin + location.pathname + '#c=' + (API.match(GAS_RE) || [])[1];
+  const draw = () => { box.innerHTML = ''; new QRCode(box, { text: link, width: 200, height: 200, correctLevel: QRCode.CorrectLevel.M }); box.insertAdjacentHTML('beforeend', `<p class="note" style="word-break:break-all;margin-top:8px">${esc(link)}</p>`); };
+  if (window.QRCode) return draw();
+  const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js'; sc.onload = draw;
+  sc.onerror = () => { box.innerHTML = `<p class="note" style="word-break:break-all">${esc(link)}</p>`; }; document.head.appendChild(sc);
+}
 VIEWS.guest = () => `<div class="scr" style="padding-bottom:32px">${backBtn()}
   <div class="speech">${cat('happy', 76)}<div class="bubble">先試玩看看！進度會存在這台裝置。</div></div>
   <div class="card form">${field('name', '你的暱稱', 'maxlength="12" placeholder="例如：小虎" autocomplete="off"')}${gradeChips()}${goalChips()}</div>
@@ -607,7 +652,7 @@ VIEWS.parent = () => {
   const account = SESSION
     ? `<p style="margin:0">登入身分：<b>${esc(SESSION.name)}</b>　${syncBadge()}</p><p class="note">進度存在雲端，換裝置用同一組暱稱和密碼登入就能接著玩。</p><button class="btn ghost" onclick="logout()">登出</button>`
     : API ? `<p class="note">目前沒有登入，紀錄只存在這台裝置。</p><button class="btn" onclick="openRegister()">建立帳號</button><button class="btn ghost" onclick="F={name:'',pin:''};go('login')">登入已有帳號</button>`
-      : `<p class="note">目前是離線版，紀錄只存在這台裝置。</p>`;
+      : `<p class="note">目前沒有登入，紀錄只存在這台裝置。連線後就能建立帳號。</p>`;
   return `<div class="scr">
    <h1 style="font-size:24px">${esc(S.name)}的學習報告</h1>
    ${S.demo ? '<div class="demo">目前顯示的是示範資料，今天的練習會加在上面。</div>' : ''}
@@ -620,6 +665,11 @@ VIEWS.parent = () => {
     <div class="chips">${[30, 50, 100].map(n => `<button class="chip ${S.goal === n ? 'on' : ''}" onclick="S.goal=${n};touch();render()">${n} 點</button>`).join('')}</div>
     <p class="note">一關大約 5 分鐘，可拿 40 到 70 點。</p></div>
    <div class="card sect"><h2>帳號</h2>${account}</div>
+   <div class="card sect"><h2>連線</h2>${API && !CFG.apiUrl ? `<p class="note">這台裝置已經連上虎虎學堂伺服器。要讓另一台裝置連線，用它的相機掃下面的 QR 碼。</p>
+    <div id="qr" style="display:flex;flex-direction:column;align-items:center"></div>
+    <button class="btn ghost" onclick="showQR()">顯示連線 QR 碼</button>
+    <button class="linkbtn" style="align-self:flex-start" onclick="disconnect()">取消這台裝置的連線</button>`
+      : API ? '<p class="note">已連線。</p>' : `<p class="note">還沒連線，進度只存在這台裝置。</p><button class="btn ghost" onclick="F={code:''};go('connect')">輸入連線碼</button>`}</div>
    ${!SESSION ? `<div class="card sect"><h2>重新開始</h2>
     ${confirmReset ? `<p style="margin:0">確定要清除這台裝置上的紀錄，回到歡迎畫面嗎？</p><div class="row"><button class="btn bad" onclick="resetAll()">清除</button><button class="btn ghost" onclick="confirmReset=false;render()">取消</button></div>`
         : `<button class="btn ghost" onclick="confirmReset=true;render()">清除紀錄</button>`}</div>` : ''}
@@ -628,6 +678,14 @@ VIEWS.parent = () => {
 function resetAll() { store.del(localKey()); S = blank(); confirmReset = false; go('welcome'); }
 
 /* ---------- 啟動 ---------- */
+function loadRemoteContent() {
+  api('content').then(r => {
+    if (r && r.ok && r.questions && r.questions.length) {
+      store.set('huhu-content', { units: r.units, questions: r.questions, version: r.version });
+      buildContent(r); if (['home', 'subject', 'map', 'rank', 'parent'].includes(view)) render();
+    }
+  }).catch(() => { });
+}
 async function boot() {
   render();
   const cached = store.get('huhu-content');
@@ -635,14 +693,16 @@ async function boot() {
   if (!UNITS.length) {
     try { const c = await (await fetch('data/content.json', { cache: 'no-cache' })).json(); buildContent(c); } catch (e) { }
   }
+  // 連線連結：…/#c=連線碼 → 存到這台裝置，並把網址列的連線碼清掉
+  const m = location.hash.match(/[#&]c=([A-Za-z0-9_-]+)/);
+  if (m) {
+    history.replaceState(null, '', location.pathname + location.search);
+    const url = codeToUrl(m[1]);
+    if (url && url !== API) await connectWith(url);
+  }
   view = S.started ? 'home' : 'welcome'; render();
   if (!API) return;
-  api('content').then(r => {
-    if (r && r.ok && r.questions && r.questions.length) {
-      store.set('huhu-content', { units: r.units, questions: r.questions, version: r.version });
-      buildContent(r); if (['home', 'subject', 'map', 'rank', 'parent'].includes(view)) render();
-    }
-  }).catch(() => { });
+  loadRemoteContent();
   if (SESSION) {
     try {
       const r = await api('load', { token: SESSION.token });

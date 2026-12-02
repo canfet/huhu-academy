@@ -18,7 +18,7 @@
 | 檔案 | 內容 |
 | --- | --- |
 | `index.html`、`style.css`、`app.js` | 網頁 |
-| `config.js` | Apps Script 網址設定 |
+| `config.js` | 設定檔（伺服器網址刻意留空，改用連線連結） |
 | `data/content.json` | 預設題庫（第一次建立試算表時匯入，也是連不上伺服器時的備用題庫） |
 | `apps-script/Code.gs` | 後端程式，貼到 Google 試算表的 Apps Script |
 | `tools/make_content.py` | 產生 `data/content.json` 的腳本 |
@@ -26,4 +26,4 @@
 
 ## 開始使用
 
-請照 [docs/DEPLOY.md](docs/DEPLOY.md) 建立資料庫。還沒設定 Apps Script 網址前，網站會以離線模式運作（題目讀 `data/content.json`，進度只存在瀏覽器）。
+請照 [docs/DEPLOY.md](docs/DEPLOY.md) 建立資料庫。伺服器網址不放在網站上，每台裝置第一次打開時用連線連結、QR 碼或連線碼連線。還沒連線的裝置可以先試玩，題目讀 `data/content.json`，進度只存在瀏覽器。

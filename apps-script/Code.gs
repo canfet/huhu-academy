@@ -352,6 +352,7 @@ function cleanupSessions() {
 /* ---- 試算表選單 ---- */
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('虎虎學堂')
+    .addItem('產生連線連結與 QR 碼', 'menuConnect_')
     .addItem('立即套用題庫修改', 'menuClearCache_')
     .addItem('重設學生密碼', 'menuResetPin_')
     .addItem('設定邀請碼', 'menuInvite_')
@@ -360,6 +361,29 @@ function onOpen() {
     .addItem('清除過期登入紀錄', 'cleanupSessions')
     .addItem('重新匯入預設題庫（會覆蓋題庫）', 'menuImport_')
     .addToUi();
+}
+function menuConnect_() {
+  const ui = SpreadsheetApp.getUi(), p = props_();
+  let url = p.getProperty('API_URL') || '';
+  const ask = ui.prompt('連線連結', (url ? '目前的網頁應用程式網址：\n' + url + '\n\n要換網址請貼上新的；不用換直接按確定。' : '請貼上「部署」後拿到的網頁應用程式網址（結尾是 /exec）：'), ui.ButtonSet.OK_CANCEL);
+  if (ask.getSelectedButton() !== ui.Button.OK) return;
+  const typed = ask.getResponseText().trim();
+  if (typed) url = typed;
+  const m = url.match(/^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]+)\/exec$/);
+  if (!m) return ui.alert('網址格式不對，要是 https://script.google.com/macros/s/…/exec');
+  p.setProperty('API_URL', url);
+  const link = p.getProperty('SITE_URL') + '/#c=' + m[1];
+  const html = HtmlService.createHtmlOutput(
+    '<div style="font-family:sans-serif;text-align:center">' +
+    '<p>把這個連結或 QR 碼給學生或家長。每台裝置打開一次就會記住連線。</p>' +
+    '<div id="qr" style="display:inline-block"></div>' +
+    '<p><b>連線連結</b></p><textarea readonly style="width:100%;height:64px">' + link + '</textarea>' +
+    '<p><b>連線碼</b>（不能掃碼時手動輸入）</p><textarea readonly style="width:100%;height:48px">' + m[1] + '</textarea>' +
+    '<p style="color:#a33;font-size:12px">請只分享給自己的學生，不要貼在公開的網站或社群。</p></div>' +
+    '<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>' +
+    '<script>new QRCode(document.getElementById("qr"),{text:' + JSON.stringify(link) + ',width:220,height:220});</script>'
+  ).setWidth(420).setHeight(560);
+  ui.showModalDialog(html, '虎虎學堂連線連結');
 }
 function menuClearCache_() { clearCache(); SpreadsheetApp.getUi().alert('完成！學生重新整理網頁就會看到新題目。'); }
 function menuResetPin_() {
