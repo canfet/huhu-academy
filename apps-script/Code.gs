@@ -1,0 +1,394 @@
+/**
+ * 虎虎學堂 後端（Google Apps Script）
+ *
+ * 這份程式要「綁在」Google 試算表上：打開試算表 → 擴充功能 → Apps Script → 貼上。
+ * 第一次使用請執行 setup()，詳細步驟見 docs/DEPLOY.md。
+ *
+ * 防濫用保護：
+ *  - 全站每分鐘請求上限、每小時註冊上限、每位學生存檔頻率上限
+ *  - 註冊需要瀏覽器先做一小段運算（proof of work），擋掉大量自動註冊
+ *  - 同一個暱稱密碼錯 5 次鎖 15 分鐘；全站短時間錯太多次，暫停所有登入 5 分鐘
+ *  - 可設定邀請碼（INVITE_CODE），沒有邀請碼不能註冊
+ *  - 可一鍵暫停註冊（REGISTER_OPEN=0）或暫停寫入（MAINTENANCE=1）
+ *  - 密碼加鹽、加密鑰（PEPPER）多次雜湊後才存，試算表裡看不到密碼
+ *  - 登入權杖只存雜湊值；存檔資料會檢查格式與大小，經驗值暴增會被拒絕
+ */
+
+const SHEETS = {
+  units: { name: '單元', headers: ['科目', '單元代號', '單元名稱', '年級', '排序', '關卡名稱', '啟用'], text: 6, check: 7 },
+  questions: { name: '題庫', headers: ['題號', '單元代號', '關卡', '題型', '題目', '圖片', '答案', '錯誤選項', '補充', '解說', '啟用'], text: 10, check: 11 },
+  users: { name: '帳號', headers: ['帳號ID', '暱稱', '暱稱索引', '鹽', '密碼雜湊', '年級', '每日目標', '建立時間', '最後登入', '版本', '總經驗值', '連續天數', '更新時間', '進度資料'], text: 5 },
+  sessions: { name: '登入紀錄', headers: ['權杖雜湊', '帳號ID', '建立時間', '到期時間'], text: 2 },
+};
+const U = { id: 0, name: 1, key: 2, salt: 3, hash: 4, grade: 5, goal: 6, created: 7, last: 8, rev: 9, xp: 10, streak: 11, updated: 12, data: 13 };
+const UCOLS = 14;
+
+const LIMITS = {
+  globalPerMin: 600,        // 全站每分鐘最多請求數
+  registerPerHour: 30,      // 每小時最多註冊數（可用 REGISTER_PER_HOUR 覆蓋）
+  loginFailPerName: 5,      // 同一暱稱連續錯幾次就鎖
+  lockSeconds: 900,         // 鎖多久（秒）
+  loginFailGlobalPerMin: 60,// 全站每分鐘登入失敗上限，超過暫停登入 5 分鐘
+  savePer10Min: 40,         // 每位學生 10 分鐘內最多存檔次數
+  maxBodyChars: 60000,      // 單次請求大小上限
+  maxDataChars: 40000,      // 進度資料大小上限
+  maxXpPerSave: 600,        // 單次存檔經驗值最多增加多少
+  sessionDays: 30,          // 登入有效天數
+  powPrefix: '000',         // 註冊運算難度（0 越多越難）
+  hashRounds: 300,          // 密碼雜湊次數
+  contentCacheSec: 600,     // 題庫快取秒數
+};
+
+/* ================= 網址進入點 ================= */
+function doGet(e) {
+  const action = (e && e.parameter && e.parameter.action) || 'ping';
+  return out_(route_({ action: action === 'content' ? 'content' : 'ping' }));
+}
+function doPost(e) {
+  let req;
+  try {
+    const body = (e && e.postData && e.postData.contents) || '';
+    if (body.length > LIMITS.maxBodyChars) return out_(err_('too_big'));
+    req = JSON.parse(body);
+  } catch (x) { return out_(err_('bad_request')); }
+  return out_(route_(req || {}));
+}
+function out_(obj) { return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON); }
+const ok_ = (o) => Object.assign({ ok: true }, o || {});
+const err_ = (code, extra) => Object.assign({ ok: false, error: code }, extra || {});
+
+function route_(req) {
+  try {
+    if (!rateOk_('g', LIMITS.globalPerMin, 60)) return err_('busy');
+    const p = props_();
+    const writesOff = p.getProperty('MAINTENANCE') === '1';
+    switch (String(req.action || '')) {
+      case 'ping': return ok_({ service: 'huhu' });
+      case 'content': return ok_(getContent_());
+      case 'config': return ok_({ inviteRequired: !!p.getProperty('INVITE_CODE'), powPrefix: LIMITS.powPrefix, registerOpen: p.getProperty('REGISTER_OPEN') !== '0' });
+      case 'register': return writesOff ? err_('maintenance') : register_(req);
+      case 'login': return login_(req);
+      case 'load': return load_(req);
+      case 'save': return writesOff ? err_('maintenance') : save_(req);
+      case 'logout': return logout_(req);
+      default: return err_('unknown_action');
+    }
+  } catch (x) {
+    console.error(x && x.stack || x);
+    return err_('server');
+  }
+}
+
+/* ================= 題庫 ================= */
+function getContent_() {
+  const cache = CacheService.getScriptCache();
+  const hit = getChunked_(cache, 'content');
+  if (hit) return JSON.parse(hit);
+  const on = v => { const s = String(v).trim().toUpperCase(); return s !== 'FALSE' && s !== '否' && s !== '0'; };
+  const units = rows_('units').filter(r => r[1] && on(r[6])).map(r => ({
+    subject: String(r[0]).trim(), unit: String(r[1]).trim(), name: String(r[2]), grade: String(r[3]), order: Number(r[4]) || 0, levels: String(r[5]),
+  }));
+  const questions = rows_('questions').filter(r => r[0] && on(r[10])).map(r => ({
+    id: String(r[0]).trim(), unit: String(r[1]).trim(), level: Number(r[2]) || 1, type: String(r[3]).trim(), prompt: String(r[4]), pic: String(r[5]),
+    answer: String(r[6]), options: String(r[7]), extra: String(r[8]), explain: String(r[9]),
+  }));
+  const data = { version: Date.now(), units: units, questions: questions };
+  putChunked_(cache, 'content', JSON.stringify(data), LIMITS.contentCacheSec);
+  return data;
+}
+function rows_(key) {
+  const sh = sheet_(key), n = sh.getLastRow() - 1;
+  if (n < 1) return [];
+  return sh.getRange(2, 1, n, SHEETS[key].headers.length).getDisplayValues();
+}
+
+/* ================= 帳號 ================= */
+function register_(r) {
+  const p = props_();
+  if (p.getProperty('REGISTER_OPEN') === '0') return err_('closed');
+  const name = cleanName_(r.name); if (!name) return err_('bad_name');
+  const pin = String(r.pin || ''); if (!/^\d{4}$/.test(pin)) return err_('bad_pin');
+  const invite = p.getProperty('INVITE_CODE');
+  if (invite && String(r.invite || '').trim() !== invite) return err_('bad_invite');
+
+  // proof of work：瀏覽器必須先算出讓雜湊開頭為 000 的數字
+  const ts = Number(r.ts), nonce = String(r.nonce || '');
+  if (!ts || Math.abs(Date.now() - ts) > 10 * 60 * 1000 || !/^\d{1,8}$/.test(nonce)) return err_('bad_pow');
+  if (sha256_(name + '|' + ts + '|' + nonce).indexOf(LIMITS.powPrefix) !== 0) return err_('bad_pow');
+  const cache = CacheService.getScriptCache(), powKey = 'pow:' + sha256_(name + ts + nonce);
+  if (cache.get(powKey)) return err_('bad_pow');
+  cache.put(powKey, '1', 900);
+
+  const perHour = Number(p.getProperty('REGISTER_PER_HOUR')) || LIMITS.registerPerHour;
+  if (!rateOk_('reg', perHour, 3600)) return err_('busy_register');
+
+  const grade = clampInt_(r.grade, 0, 6, 0), goal = [30, 50, 100].indexOf(Number(r.goal)) >= 0 ? Number(r.goal) : 50;
+  const key = name.toLowerCase();
+  const lock = LockService.getScriptLock(); lock.waitLock(15000);
+  let id;
+  try {
+    const sh = sheet_('users');
+    if (findRow_(sh, U.key, key)) return err_('name_taken');
+    id = 'u' + Utilities.getUuid().replace(/-/g, '').slice(0, 15);
+    const salt = Utilities.getUuid(), now = new Date();
+    sh.appendRow([id, name, key, salt, hashPin_(pin, salt), grade, goal, now, now, 0, 0, 0, now, '']);
+  } finally { lock.releaseLock(); }
+  return ok_({ token: newSession_(id), profile: { id: id, name: name, grade: grade, goal: goal }, rev: 0, data: null });
+}
+
+function login_(r) {
+  const name = cleanName_(r.name), pin = String(r.pin || '');
+  if (!name || !/^\d{4}$/.test(pin)) return err_('bad_login', { left: 0 });
+  const cache = CacheService.getScriptCache();
+  if (cache.get('lockall')) return err_('busy');
+  const key = name.toLowerCase(), fk = 'fail:' + sha256_(key);
+  const fails = Number(cache.get(fk) || 0);
+  if (fails >= LIMITS.loginFailPerName) return err_('locked');
+  const sh = sheet_('users'), row = findRow_(sh, U.key, key);
+  let v = null, good = false;
+  if (row) { v = sh.getRange(row, 1, 1, UCOLS).getValues()[0]; good = hashPin_(pin, v[U.salt]) === v[U.hash]; }
+  else hashPin_(pin, 'x'); // 讓「沒有這個人」和「密碼錯」花一樣的時間
+  if (!good) {
+    cache.put(fk, String(fails + 1), LIMITS.lockSeconds);
+    if (!rateOk_('lf', LIMITS.loginFailGlobalPerMin, 60)) cache.put('lockall', '1', 300);
+    return err_('bad_login', { left: LIMITS.loginFailPerName - fails - 1 });
+  }
+  cache.remove(fk);
+  sh.getRange(row, U.last + 1).setValue(new Date());
+  return ok_(Object.assign({ token: newSession_(v[U.id]) }, userPayload_(v)));
+}
+
+function load_(r) {
+  const uid = auth_(r.token); if (!uid) return err_('auth');
+  const sh = sheet_('users'), row = findRow_(sh, U.id, uid); if (!row) return err_('auth');
+  return ok_(userPayload_(sh.getRange(row, 1, 1, UCOLS).getValues()[0]));
+}
+
+function save_(r) {
+  const uid = auth_(r.token); if (!uid) return err_('auth');
+  if (!rateOk_('s:' + uid, LIMITS.savePer10Min, 600)) return err_('slow_down');
+  if (!r.data || typeof r.data !== 'object') return err_('bad_data');
+  const clean = sanitize_(r.data), json = JSON.stringify(clean);
+  if (json.length > LIMITS.maxDataChars) return err_('too_big');
+  const lock = LockService.getScriptLock(); lock.waitLock(15000);
+  try {
+    const sh = sheet_('users'), row = findRow_(sh, U.id, uid); if (!row) return err_('auth');
+    const v = sh.getRange(row, 1, 1, UCOLS).getValues()[0];
+    const rev = Number(v[U.rev]) || 0;
+    if (Number(r.baseRev) !== rev) return err_('conflict', { rev: rev, data: parse_(v[U.data]) });
+    if (clean.xp - (Number(v[U.xp]) || 0) > LIMITS.maxXpPerSave) return err_('bad_data');
+    sh.getRange(row, U.grade + 1, 1, 2).setValues([[clean.grade, clean.goal]]);
+    sh.getRange(row, U.rev + 1, 1, 5).setValues([[rev + 1, clean.xp, clean.streak, new Date(), json]]);
+    return ok_({ rev: rev + 1 });
+  } finally { lock.releaseLock(); }
+}
+
+function logout_(r) {
+  const t = String(r.token || ''); if (!/^[0-9a-f]{64}$/.test(t)) return ok_();
+  const h = sha256_(t), sh = sheet_('sessions'), row = findRow_(sh, 0, h);
+  if (row) sh.deleteRow(row);
+  CacheService.getScriptCache().remove('tok:' + h);
+  return ok_();
+}
+
+function userPayload_(v) {
+  return { profile: { id: v[U.id], name: v[U.name], grade: Number(v[U.grade]) || 0, goal: Number(v[U.goal]) || 50 }, rev: Number(v[U.rev]) || 0, data: parse_(v[U.data]) };
+}
+function parse_(s) { try { return s ? JSON.parse(s) : null; } catch (x) { return null; } }
+
+/* ================= 登入權杖 ================= */
+function newSession_(uid) {
+  const token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  const h = sha256_(token), now = new Date();
+  sheet_('sessions').appendRow([h, uid, now, new Date(now.getTime() + LIMITS.sessionDays * 864e5)]);
+  CacheService.getScriptCache().put('tok:' + h, uid, 21600);
+  return token;
+}
+function auth_(token) {
+  token = String(token || ''); if (!/^[0-9a-f]{64}$/.test(token)) return null;
+  const h = sha256_(token), cache = CacheService.getScriptCache(), hit = cache.get('tok:' + h);
+  if (hit) return hit;
+  const sh = sheet_('sessions'), row = findRow_(sh, 0, h); if (!row) return null;
+  const v = sh.getRange(row, 1, 1, 4).getValues()[0];
+  if (new Date(v[3]) < new Date()) return null;
+  cache.put('tok:' + h, v[1], 21600);
+  return v[1];
+}
+
+/* ================= 資料檢查 ================= */
+function sanitize_(d) {
+  const num = (x, max) => { x = Number(x); return isFinite(x) && x >= 0 ? Math.min(Math.floor(x), max) : 0; };
+  const o = {
+    name: '', xp: num(d.xp, 1e7), streak: num(d.streak, 10000), last: /^\d{4}-\d\d-\d\d$/.test(d.last) ? d.last : '',
+    goal: [30, 50, 100].indexOf(Number(d.goal)) >= 0 ? Number(d.goal) : 50, grade: num(d.grade, 6),
+    days: {}, prog: {}, subj: {}, mist: {}, badges: [],
+  };
+  o.name = cleanName_(d.name) || '';
+  const days = d.days && typeof d.days === 'object' ? Object.keys(d.days).filter(k => /^\d{4}-\d\d-\d\d$/.test(k)).sort().slice(-90) : [];
+  days.forEach(k => { const x = d.days[k] || {}; o.days[k] = { xp: num(x.xp, 5000), sec: num(x.sec, 86400), c: num(x.c, 5000), t: num(x.t, 5000) }; });
+  if (d.prog && typeof d.prog === 'object') Object.keys(d.prog).filter(k => /^[A-Za-z0-9_-]{1,30}$/.test(k)).slice(0, 300).forEach(k => {
+    const a = Array.isArray(d.prog[k]) ? d.prog[k].slice(0, 20) : []; o.prog[k] = a.map(x => num(x, 3));
+  });
+  if (d.subj && typeof d.subj === 'object') Object.keys(d.subj).filter(k => /^[a-z]{2}$/.test(k)).slice(0, 10).forEach(k => {
+    const x = d.subj[k] || {}; o.subj[k] = { c: num(x.c, 1e6), t: num(x.t, 1e6) };
+  });
+  if (d.mist && typeof d.mist === 'object') Object.keys(d.mist).filter(k => /^[A-Za-z0-9_-]{1,40}$/.test(k)).slice(0, 400).forEach(k => { o.mist[k] = num(d.mist[k], 1e5); });
+  if (Array.isArray(d.badges)) o.badges = d.badges.filter(b => /^[a-z0-9]{1,20}$/.test(b)).slice(0, 40);
+  return o;
+}
+function cleanName_(s) {
+  s = String(s || '').trim().replace(/\s+/g, ' ');
+  if (s.length < 1 || s.length > 12) return null;
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u.test(s)) return null; // 開頭不能是 = + - @，避免被試算表當成公式
+  return s;
+}
+function clampInt_(x, lo, hi, dflt) { x = Math.floor(Number(x)); return isFinite(x) ? Math.max(lo, Math.min(hi, x)) : dflt; }
+
+/* ================= 共用小工具 ================= */
+function props_() { return PropertiesService.getScriptProperties(); }
+function sheet_(key) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(SHEETS[key].name);
+  if (!sh) throw new Error('找不到工作表「' + SHEETS[key].name + '」，請先執行 setup()');
+  return sh;
+}
+function findRow_(sh, col, val) {
+  const last = sh.getLastRow(); if (last < 2) return 0;
+  const f = sh.getRange(2, col + 1, last - 1, 1).createTextFinder(String(val)).matchEntireCell(true).matchCase(true).findNext();
+  return f ? f.getRow() : 0;
+}
+function sha256_(s) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s), Utilities.Charset.UTF_8)
+    .map(b => ('0' + (b & 255).toString(16)).slice(-2)).join('');
+}
+function hashPin_(pin, salt) {
+  const pepper = props_().getProperty('PEPPER') || '';
+  let h = salt + ':' + pin;
+  for (let i = 0; i < LIMITS.hashRounds; i++) h = sha256_(h + pepper);
+  return h;
+}
+function rateOk_(key, limit, windowSec) {
+  const cache = CacheService.getScriptCache();
+  const k = 'rl:' + key + ':' + Math.floor(Date.now() / 1000 / windowSec);
+  const n = Number(cache.get(k) || 0) + 1;
+  cache.put(k, String(n), windowSec + 5);
+  return n <= limit;
+}
+function putChunked_(cache, key, str, ttl) {
+  const size = 25000, n = Math.ceil(str.length / size), obj = {};
+  for (let i = 0; i < n; i++) obj[key + ':' + i] = str.substr(i * size, size);
+  obj[key + ':n'] = String(n);
+  cache.putAll(obj, ttl);
+}
+function getChunked_(cache, key) {
+  const n = Number(cache.get(key + ':n') || 0); if (!n) return null;
+  const keys = []; for (let i = 0; i < n; i++) keys.push(key + ':' + i);
+  const m = cache.getAll(keys); let s = '';
+  for (const k of keys) { if (m[k] == null) return null; s += m[k]; }
+  return s;
+}
+
+/* ================= 管理功能（在編輯器或試算表選單執行） ================= */
+
+/** 第一次使用：建立工作表、產生密鑰、匯入預設題庫。可以重複執行，不會刪資料。 */
+function setup() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('請從試算表的「擴充功能 > Apps Script」開啟這份程式再執行。');
+  Object.keys(SHEETS).forEach(k => {
+    const def = SHEETS[k];
+    let sh = ss.getSheetByName(def.name) || ss.insertSheet(def.name);
+    if (sh.getLastRow() === 0) {
+      sh.getRange(1, 1, 1, def.headers.length).setValues([def.headers]).setFontWeight('bold').setBackground('#FDEBD8');
+      sh.setFrozenRows(1);
+    }
+    // 純文字格式：避免 3/4 被試算表自動改成日期
+    sh.getRange(2, 1, sh.getMaxRows() - 1, def.text).setNumberFormat('@');
+  });
+  const p = props_();
+  if (!p.getProperty('PEPPER')) p.setProperty('PEPPER', (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''));
+  if (!p.getProperty('SITE_URL')) p.setProperty('SITE_URL', 'https://canfet.github.io/huhu-academy');
+  const first = ss.getSheets()[0];
+  if (first.getName() !== SHEETS.units.name && first.getLastRow() === 0 && ss.getSheets().length > 4) ss.deleteSheet(first);
+  if (sheet_('questions').getLastRow() < 2) importContent_();
+  clearCache();
+  console.log('完成！接下來請按「部署 > 新增部署作業」，類型選「網頁應用程式」。');
+}
+
+/** 從網站的 data/content.json 匯入預設題庫（會覆蓋「單元」和「題庫」工作表）。 */
+function importContent_() {
+  const url = props_().getProperty('SITE_URL') + '/data/content.json';
+  const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('讀不到預設題庫：' + url + '（網站上線了嗎？）');
+  const c = JSON.parse(res.getContentText('UTF-8'));
+  const write = (key, rows) => {
+    const sh = sheet_(key), def = SHEETS[key];
+    if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, def.headers.length).clearContent().removeCheckboxes();
+    if (!rows.length) return;
+    sh.getRange(2, 1, rows.length, def.text).setNumberFormat('@');
+    sh.getRange(2, 1, rows.length, def.headers.length).setValues(rows);
+    sh.getRange(2, def.check, rows.length, 1).insertCheckboxes().check();
+  };
+  write('units', c.units.map(u => [u.subject, u.unit, u.name, u.grade, String(u.order), u.levels, true]));
+  write('questions', c.questions.map(q => [q.id, q.unit, String(q.level), q.type, q.prompt, q.pic, q.answer, q.options, q.extra, q.explain, true]));
+  sheet_('questions').autoResizeColumns(1, 4);
+  console.log('匯入 ' + c.units.length + ' 個單元、' + c.questions.length + ' 道題目');
+}
+
+/** 改完題目想馬上生效：清除題庫快取（不然最多 10 分鐘後自動更新）。 */
+function clearCache() {
+  const cache = CacheService.getScriptCache();
+  const n = Number(cache.get('content:n') || 0), keys = ['content:n'];
+  for (let i = 0; i < n; i++) keys.push('content:' + i);
+  cache.removeAll(keys);
+}
+
+/** 刪除已過期的登入紀錄（可以設定每週自動執行）。 */
+function cleanupSessions() {
+  const sh = sheet_('sessions'), n = sh.getLastRow() - 1; if (n < 1) return;
+  const now = new Date(), vals = sh.getRange(2, 4, n, 1).getValues();
+  for (let i = n - 1; i >= 0; i--) if (new Date(vals[i][0]) < now) sh.deleteRow(i + 2);
+}
+
+/* ---- 試算表選單 ---- */
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('虎虎學堂')
+    .addItem('立即套用題庫修改', 'menuClearCache_')
+    .addItem('重設學生密碼', 'menuResetPin_')
+    .addItem('設定邀請碼', 'menuInvite_')
+    .addItem('暫停／開放註冊', 'menuToggleRegister_')
+    .addSeparator()
+    .addItem('清除過期登入紀錄', 'cleanupSessions')
+    .addItem('重新匯入預設題庫（會覆蓋題庫）', 'menuImport_')
+    .addToUi();
+}
+function menuClearCache_() { clearCache(); SpreadsheetApp.getUi().alert('完成！學生重新整理網頁就會看到新題目。'); }
+function menuResetPin_() {
+  const ui = SpreadsheetApp.getUi();
+  const a = ui.prompt('重設密碼', '請輸入學生的暱稱：', ui.ButtonSet.OK_CANCEL); if (a.getSelectedButton() !== ui.Button.OK) return;
+  const name = cleanName_(a.getResponseText()); if (!name) return ui.alert('暱稱格式不對。');
+  const sh = sheet_('users'), row = findRow_(sh, U.key, name.toLowerCase()); if (!row) return ui.alert('找不到「' + name + '」。');
+  const b = ui.prompt('重設密碼', '請輸入新的 4 位數密碼：', ui.ButtonSet.OK_CANCEL); if (b.getSelectedButton() !== ui.Button.OK) return;
+  const pin = b.getResponseText().trim(); if (!/^\d{4}$/.test(pin)) return ui.alert('密碼要剛好 4 個數字。');
+  const salt = Utilities.getUuid();
+  sh.getRange(row, U.salt + 1, 1, 2).setValues([[salt, hashPin_(pin, salt)]]);
+  CacheService.getScriptCache().remove('fail:' + sha256_(name.toLowerCase()));
+  ui.alert('「' + name + '」的密碼已重設。');
+}
+function menuInvite_() {
+  const ui = SpreadsheetApp.getUi(), p = props_(), cur = p.getProperty('INVITE_CODE') || '（目前沒有）';
+  const a = ui.prompt('邀請碼', '目前：' + cur + '\n輸入新的邀請碼；留空按確定＝取消邀請碼（任何人都能註冊）。', ui.ButtonSet.OK_CANCEL);
+  if (a.getSelectedButton() !== ui.Button.OK) return;
+  const v = a.getResponseText().trim();
+  if (v) p.setProperty('INVITE_CODE', v); else p.deleteProperty('INVITE_CODE');
+  ui.alert(v ? '已設定邀請碼：' + v : '已取消邀請碼。');
+}
+function menuToggleRegister_() {
+  const p = props_(), closed = p.getProperty('REGISTER_OPEN') === '0';
+  p.setProperty('REGISTER_OPEN', closed ? '1' : '0');
+  SpreadsheetApp.getUi().alert(closed ? '已開放註冊。' : '已暫停註冊，已有帳號的學生仍可登入。');
+}
+function menuImport_() {
+  const ui = SpreadsheetApp.getUi();
+  if (ui.alert('確定要重新匯入嗎？', '「單元」和「題庫」工作表會被預設內容覆蓋，學生帳號和進度不受影響。', ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
+  importContent_(); clearCache(); ui.alert('匯入完成。');
+}
