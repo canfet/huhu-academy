@@ -149,11 +149,17 @@ const unitById = id => UNITS.find(u => u.id === id);
 /* ---------- 連線 ---------- */
 async function api(action, data = {}) {
   if (!API) throw new Error('offline');
-  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 20000);
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 45000);
+  let res, text;
   try {
-    const res = await fetch(API, { method: 'POST', body: JSON.stringify({ action, ...data }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctl.signal, redirect: 'follow' });
-    return await res.json();
+    res = await fetch(API, { method: 'POST', body: JSON.stringify({ action, ...data }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctl.signal, redirect: 'follow' });
+    text = await res.text();
+  } catch (e) {
+    console.warn('[huhu] fetch failed', action, e);
+    return { ok: false, error: e.name === 'AbortError' ? 'timeout' : 'network' };
   } finally { clearTimeout(t); }
+  try { return JSON.parse(text); }
+  catch (e) { console.warn('[huhu] non-JSON reply', action, res.status, text.slice(0, 300)); return { ok: false, error: 'not_json', status: res.status }; }
 }
 const ERR = {
   bad_name: '暱稱要 1 到 12 個字，只能用中文、英文、數字、空格、- 或 _。',
@@ -168,8 +174,12 @@ const ERR = {
   maintenance: '系統維護中，進度會先存在這台裝置。',
   bad_pow: '驗證失敗，請重新整理頁面再試一次。',
   network: '連不上伺服器，請確認網路後再試。',
+  timeout: '伺服器回應太慢（超過 45 秒），請再試一次。',
+  not_json: '伺服器沒有正常回應，可能是 Apps Script 部署設定有問題（存取權要選「所有人」）。',
+  server: '伺服器發生錯誤，請稍後再試。',
+  unknown_action: '伺服器版本太舊，請更新 Apps Script 並部署新版本。',
 };
-const errMsg = (r) => (r && ERR[r.error]) || ERR.network;
+const errMsg = (r) => (r && (ERR[r.error] || (r.error ? `發生錯誤（${r.error}）` : ''))) || ERR.network;
 /* 防機器人：找出讓雜湊值開頭為 000 的數字（一般手機約 1 秒內） */
 async function proofOfWork(name, prefix) {
   const ts = Date.now(), enc = new TextEncoder();
@@ -376,7 +386,7 @@ async function doRegister() {
     SESSION = { token: r.token, uid: r.profile.id, name: r.profile.name }; store.set('huhu-session', SESSION);
     S = Object.assign(blank(), carry || {}, { started: true, name: r.profile.name, grade: F.grade, goal: F.goal, _rev: r.rev, _dirty: true, _chg: 1 });
     save(); setSync('wait'); scheduleSync(100); busy = false; go('home');
-  } catch (e) { fail(ERR.network); }
+  } catch (e) { console.error(e); fail("程式發生錯誤：" + (e && e.message || e)); }
 }
 function fail(msg) { busy = false; formErr = msg; render(); }
 VIEWS.login = () => `<div class="scr" style="padding-bottom:32px">${backBtn()}
@@ -396,7 +406,7 @@ async function doLogin() {
     if (!r || !r.ok) return fail(errMsg(r) + (r && r.error === 'bad_login' && r.left > 0 ? `（再錯 ${r.left} 次會暫時鎖住）` : ''));
     SESSION = { token: r.token, uid: r.profile.id, name: r.profile.name }; store.set('huhu-session', SESSION);
     await adoptServer(r); busy = false; go('home');
-  } catch (e) { fail(ERR.network); }
+  } catch (e) { console.error(e); fail("程式發生錯誤：" + (e && e.message || e)); }
 }
 function logout() {
   if (SESSION && API) api('logout', { token: SESSION.token }).catch(() => { });
