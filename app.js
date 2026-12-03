@@ -33,8 +33,24 @@ const SUBJECTS = {
   en: { name: '英文', short: '英', color: 'var(--en)' },
   ma: { name: '數學', short: '數', color: 'var(--ma)' },
   sc: { name: '自然', short: '自', color: 'var(--sc)' },
+  ch: { name: '國文', short: '國', color: 'var(--ch)' },
+  hi: { name: '歷史', short: '史', color: 'var(--hi)' },
+  so: { name: '社會', short: '社', color: 'var(--so)' },
 };
-const ORDER = ['en', 'ma', 'sc'];
+const ORDER = ['ch', 'en', 'ma', 'sc', 'hi', 'so'];
+/* 國中二、三年級的自然科叫「理化」 */
+const subjName = (k, g = (typeof S !== 'undefined' ? S.grade : 0)) => k === 'sc' && g >= 5 ? '理化' : SUBJECTS[k].name;
+const subjShort = (k) => k === 'sc' && S.grade >= 5 ? '理' : SUBJECTS[k].short;
+/* 「國小三到六年級」→ [0,3]；「國中二年級」→ [5,5]（0 = 小三 … 6 = 國三） */
+function gradeRange(text) {
+  const N = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 }, out = []; let pre = '國小';
+  for (const m of String(text || '').matchAll(/(國小|國中)?([一二三四五六])/g)) { if (m[1]) pre = m[1]; out.push(pre === '國中' ? N[m[2]] + 3 : N[m[2]] - 3); }
+  const v = out.filter(x => x >= 0 && x <= 6);
+  return v.length ? [Math.min(...v), Math.max(...v)] : [0, 6];
+}
+let showAll = (() => { try { return localStorage.getItem('huhu-all') === '1'; } catch (e) { return false; } })();
+function setShowAll(v) { showAll = v; try { localStorage.setItem('huhu-all', v ? '1' : '0'); } catch (e) { } render(); }
+const inGrade = u => showAll || (u.range[0] <= S.grade && S.grade <= u.range[1]);
 const TYPE = { mc: '選擇題', listen: '聽音選圖', spell: '拼出單字', fill: '填空', line: '數線', match: '配對' };
 
 /* ---------- 圖 ---------- */
@@ -140,10 +156,11 @@ function buildContent(c) {
   UNITS = units.map(u => {
     const names = split(u.levels);
     const levels = (QBY[u.unit] || []).map((qs, i) => qs && qs.length ? { title: names[i] || `第 ${i + 1} 關`, qs } : null).filter(Boolean);
-    return { id: u.unit, subject: u.subject, name: u.name, grade: u.grade, levels };
+    return { id: u.unit, subject: u.subject, name: u.name, grade: u.grade, range: gradeRange(u.grade), levels };
   }).filter(u => u.levels.length);
 }
 const unitsOf = s => UNITS.filter(u => u.subject === s);
+const visibleUnitsOf = s => unitsOf(s).filter(inGrade);
 const unitById = id => UNITS.find(u => u.id === id);
 
 /* ---------- 連線 ---------- */
@@ -192,7 +209,7 @@ async function proofOfWork(name, prefix) {
 }
 
 /* ---------- 狀態 ---------- */
-function blank() { return { started: false, name: '', grade: 0, goal: 50, xp: 0, streak: 0, last: '', days: {}, prog: {}, subj: { en: { c: 0, t: 0 }, ma: { c: 0, t: 0 }, sc: { c: 0, t: 0 } }, mist: {}, badges: [], demo: false, _rev: 0, _dirty: false, _chg: 0 }; }
+function blank() { return { started: false, name: '', grade: 0, goal: 50, xp: 0, streak: 0, last: '', days: {}, prog: {}, subj: {}, mist: {}, badges: [], demo: false, _rev: 0, _dirty: false, _chg: 0 }; }
 let SESSION = store.get('huhu-session'); // {token, uid, name}
 const localKey = () => 'huhu-v2:' + (SESSION ? SESSION.uid : 'guest');
 function loadLocal() { const j = store.get(localKey()); return j && j.started ? Object.assign(blank(), j) : blank(); }
@@ -211,7 +228,7 @@ function merge(a, b) {
   else if (b.last === a.last) out.streak = Math.max(a.streak || 0, b.streak || 0);
   out.days = { ...b.days }; for (const [k, v] of Object.entries(a.days || {})) if (!out.days[k] || (v.xp || 0) >= (out.days[k].xp || 0)) out.days[k] = v;
   out.prog = { ...b.prog }; for (const [k, v] of Object.entries(a.prog || {})) { const o = out.prog[k] || []; out.prog[k] = Array.from({ length: Math.max(o.length, v.length) }, (_, i) => Math.max(o[i] || 0, v[i] || 0)); }
-  out.subj = {}; for (const k of ORDER) { const x = (a.subj || {})[k] || { c: 0, t: 0 }, y = (b.subj || {})[k] || { c: 0, t: 0 }; out.subj[k] = x.t >= y.t ? x : y; }
+  out.subj = {}; for (const k of new Set([...ORDER, ...Object.keys(a.subj || {}), ...Object.keys(b.subj || {})])) { const x = (a.subj || {})[k] || { c: 0, t: 0 }, y = (b.subj || {})[k] || { c: 0, t: 0 }; out.subj[k] = x.t >= y.t ? x : y; }
   out.mist = { ...b.mist }; for (const [k, v] of Object.entries(a.mist || {})) out.mist[k] = Math.max(v, out.mist[k] || 0);
   out.badges = [...new Set([...(b.badges || []), ...(a.badges || [])])];
   return out;
@@ -418,11 +435,11 @@ VIEWS.home = () => {
   const t = todayXP(), st = streakNow(), pct = Math.min(1, t / S.goal), C = 2 * Math.PI * 34;
   const msg = t >= S.goal ? `今天的目標達成了！${esc(S.name)}好棒，明天見～` : t === 0 ? `${esc(S.name)}，今天還沒練習喔！選一科開始吧。` : `再拿 ${S.goal - t} 點就達成今天的目標！`;
   const subj = ORDER.map(k => {
-    const s = SUBJECTS[k], us = unitsOf(k); if (!us.length) return '';
+    const s = SUBJECTS[k], us = visibleUnitsOf(k); if (!us.length) return '';
     const total = us.reduce((a, u) => a + u.levels.length, 0), done = us.reduce((a, u) => a + unitDone(u), 0);
     return `<button class="card subj" onclick="go('subject','${k}')">
-    <div class="sicon" style="background:${s.color}">${s.short}</div>
-    <div style="min-width:0"><div style="font-weight:900;font-size:18px">${s.name}<span class="muted small" style="font-weight:500">　${us.length} 個單元</span></div>
+    <div class="sicon" style="background:${s.color}">${subjShort(k)}</div>
+    <div style="min-width:0"><div style="font-weight:900;font-size:18px">${subjName(k)}<span class="muted small" style="font-weight:500">　${us.length} 個單元</span></div>
      <div class="muted small">已過 ${done} / ${total} 關</div>
      <div class="sbar"><i style="width:${total ? done / total * 100 : 0}%;background:${s.color}"></i></div></div>
     <span class="go">進入</span></button>`;
@@ -438,19 +455,20 @@ VIEWS.home = () => {
     <svg class="ring" width="84" height="84" viewBox="0 0 84 84" aria-hidden="true"><circle class="bgc" cx="42" cy="42" r="34"/><circle class="fgc" cx="42" cy="42" r="34" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}" transform="rotate(-90 42 42)"/><text x="42" y="48" text-anchor="middle" style="fill:var(--fg);font:700 18px var(--display)">${Math.round(pct * 100)}%</text></svg>
     <div><div style="font-weight:900">今日目標</div><div class="num" style="font-size:22px;font-weight:700">${t} <span class="muted" style="font-size:16px">/ ${S.goal} 點</span></div><div class="muted small">連續 ${st} 天達成${st >= 3 ? '，繼續保持！' : ''}</div></div>
    </div>
-   <h2 style="font-size:18px">選一科開始</h2>
-   ${subj || '<p class="muted">題庫載入失敗，請重新整理頁面。</p>'}
+   <div class="gradebar"><h2 style="font-size:18px">選一科開始</h2>
+    <div class="chips"><button class="chip ${showAll ? '' : 'on'}" onclick="setShowAll(false)">${GRADES[S.grade] || ''}</button><button class="chip ${showAll ? 'on' : ''}" onclick="setShowAll(true)">全部年級</button></div></div>
+   ${subj || (UNITS.length && !showAll ? `<div class="card"><p>這個年級還沒有題目，先看看其他年級吧！</p><button class="btn" onclick="setShowAll(true)">顯示全部年級</button></div>` : '<p class="muted">題庫載入失敗，請重新整理頁面。</p>')}
   </div>${nav('home')}`;
 };
 VIEWS.subject = () => {
   const s = SUBJECTS[curSubj];
-  const list = unitsOf(curSubj).map(u => {
+  const list = visibleUnitsOf(curSubj).map(u => {
     const d = unitDone(u), n = u.levels.length;
     return `<button class="card unit" onclick="go('map','${u.id}')"><div style="min-width:0"><h3>${esc(u.name)}</h3><div class="muted small">${esc(u.grade)}・已過 ${d} / ${n} 關</div>
      <div class="sbar"><i style="width:${d / n * 100}%;background:${s.color}"></i></div></div><span class="go">${d === n ? '複習' : d ? '繼續' : '開始'}</span></button>`;
   }).join('');
   return `<div class="scr">
-   <div class="maphead" style="background:${s.color}"><div><div class="small" style="opacity:.9;font-weight:700">選一個單元</div><h2>${s.name}</h2></div><button class="back" onclick="go('home')">返回</button></div>
+   <div class="maphead" style="background:${s.color}"><div><div class="small" style="opacity:.9;font-weight:700">選一個單元${showAll ? '（全部年級）' : `（${GRADES[S.grade]}）`}</div><h2>${subjName(curSubj)}</h2></div><button class="back" onclick="go('home')">返回</button></div>
    ${list}</div>${nav('home')}`;
 };
 
@@ -469,7 +487,7 @@ VIEWS.map = () => {
       <div class="stars">${done ? [1, 2, 3].map(n => star(n <= prog[i])).join('') : ''}</div></div>`;
   }).join('');
   return `<div class="scr">
-   <div class="maphead" style="background:${s.color}"><div><div class="small" style="opacity:.9;font-weight:700">${s.name}・${esc(u.grade)}</div><h2>${esc(u.name)}</h2></div><button class="back" onclick="go('subject','${u.subject}')">返回</button></div>
+   <div class="maphead" style="background:${s.color}"><div><div class="small" style="opacity:.9;font-weight:700">${subjName(u.subject, u.range[0])}・${esc(u.grade)}</div><h2>${esc(u.name)}</h2></div><button class="back" onclick="go('subject','${u.subject}')">返回</button></div>
    <div class="path">${nodes}</div>
    <p class="muted small" style="text-align:center;margin:0">完成一關才會解鎖下一關。全對拿 3 顆星。</p>
   </div>${nav('home')}`;
@@ -612,7 +630,7 @@ function finishLesson() {
   const give = id => { if (!had.has(id) && !earn.includes(id)) { earn.push(id); S.badges.push(id); } };
   give('first'); if (perfect) give('perfect');
   if (streakNow() >= 3) give('streak3'); if (streakNow() >= 7) give('streak7');
-  if (ORDER.every(s => unitsOf(s).some(u => unitDone(u)))) give('all3'); if (S.xp >= 500) give('xp500');
+  if (['en', 'ma', 'sc'].every(s => unitsOf(s).some(u => unitDone(u)))) give('all3'); if (S.xp >= 500) give('xp500');
   touch();
   D = { xp, sec, acc: Math.round(L.total / L.queue.length * 100), stars, earn, streakUp, perfect };
   go('done');
@@ -653,11 +671,11 @@ VIEWS.rank = () => {
 VIEWS.parent = () => {
   const days = []; for (let i = 6; i >= 0; i--) { const k = addDays(-i), d = new Date(); d.setDate(d.getDate() - i); days.push({ lab: i === 0 ? '今天' : '週' + '日一二三四五六'[d.getDay()], min: Math.round(((S.days[k] || {}).sec || 0) / 60) }); }
   const max = Math.max(10, ...days.map(d => d.min)), total = days.reduce((a, d) => a + d.min, 0), active = days.filter(d => d.min > 0).length;
-  const acc = ORDER.map(k => { const s = S.subj[k] || { c: 0, t: 0 }, p = s.t ? Math.round(s.c / s.t * 100) : null; return `<div class="acc"><b>${SUBJECTS[k].name}</b><div class="accbar"><i style="width:${p || 0}%;background:${SUBJECTS[k].color}"></i></div><span class="num" style="text-align:right;font-weight:700">${p === null ? '—' : p + '%'}</span></div>`; }).join('');
+  const acc = ORDER.filter(k => unitsOf(k).length).map(k => { const s = S.subj[k] || { c: 0, t: 0 }, p = s.t ? Math.round(s.c / s.t * 100) : null; return `<div class="acc"><b>${subjName(k)}</b><div class="accbar"><i style="width:${p || 0}%;background:${SUBJECTS[k].color}"></i></div><span class="num" style="text-align:right;font-weight:700">${p === null ? '—' : p + '%'}</span></div>`; }).join('');
   const top = Object.entries(S.mist).filter(([id]) => QID[id]).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id, n]) => {
     const { q, unit } = QID[id], u = unitById(unit), s = SUBJECTS[u ? u.subject : 'en'];
     const ans = q.a !== undefined ? q.a : q.w !== undefined ? q.w : q.k !== undefined ? q.k + '/' + q.d : '配對題';
-    return `<div class="mist"><span class="tag" style="background:${s.color}">${s.name}</span><div style="flex:1;min-width:0">${fmt(esc(q.p))}<div class="muted small">錯 ${n} 次・正確答案：${fmt(esc(ans))}</div></div></div>`;
+    return `<div class="mist"><span class="tag" style="background:${s.color}">${u ? subjName(u.subject, u.range[0]) : s.name}</span><div style="flex:1;min-width:0">${fmt(esc(q.p))}<div class="muted small">錯 ${n} 次・正確答案：${fmt(esc(ans))}</div></div></div>`;
   }).join('');
   const account = SESSION
     ? `<p style="margin:0">登入身分：<b>${esc(SESSION.name)}</b>　${syncBadge()}</p><p class="note">進度存在雲端，換裝置用同一組暱稱和密碼登入就能接著玩。</p><button class="btn ghost" onclick="logout()">登出</button>`
@@ -671,6 +689,9 @@ VIEWS.parent = () => {
     <div class="bars">${days.map(d => `<div class="barc"><span class="v">${d.min}</span><i class="${d.min ? '' : 'zero'}" style="height:${d.min / max * 110}px"></i><span class="muted">${d.lab}</span></div>`).join('')}</div></div>
    <div class="card sect"><h2>各科正確率</h2>${acc}</div>
    <div class="card sect"><h2>最常錯的題目</h2>${top || '<p class="muted" style="margin:0">還沒有錯題紀錄。</p>'}</div>
+   <div class="card sect"><h2>年級</h2>
+    <div class="chips">${GRADES.map((g, i) => `<button class="chip ${S.grade === i ? 'on' : ''}" onclick="S.grade=${i};touch();render()">${g}</button>`).join('')}</div>
+    <p class="note">首頁會優先顯示這個年級的單元。</p></div>
    <div class="card sect"><h2>每日目標</h2>
     <div class="chips">${[30, 50, 100].map(n => `<button class="chip ${S.goal === n ? 'on' : ''}" onclick="S.goal=${n};touch();render()">${n} 點</button>`).join('')}</div>
     <p class="note">一關大約 5 分鐘，可拿 40 到 70 點。</p></div>

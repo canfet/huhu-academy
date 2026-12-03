@@ -318,8 +318,9 @@ level("sc-4", 3, [
 
 # 第二批（12 個單元、180 題）
 exec((pathlib.Path(__file__).resolve().parent / "content_batch2.py").read_text(encoding="utf-8"))
+exec((pathlib.Path(__file__).resolve().parent / "content_batch3.py").read_text(encoding="utf-8"))
 
-out = {"version": 2, "units": UNITS, "questions": QUESTIONS}
+out = {"version": 3, "units": UNITS, "questions": QUESTIONS}
 p = pathlib.Path(__file__).resolve().parent.parent / "data" / "content.json"
 p.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
 print(f"{len(UNITS)} units, {len(QUESTIONS)} questions -> {p}")

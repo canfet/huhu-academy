@@ -3,7 +3,7 @@
   --bg:#F2F6F0; --card:#FFFFFF; --fg:#21302A; --muted:#5F7068; --line:#D9E3DB;
   --brand:#DD7312; --brand-d:#B35A0A; --brand-soft:#FDEBD8;
   --ok:#23934C; --ok-d:#17703A; --ok-bg:#E1F4E6; --bad:#D53B40; --bad-d:#A82A2E; --bad-bg:#FBE5E5;
-  --en:#3577DC; --ma:#7F52DE; --sc:#0E8F87; --gold:#F2B10A; --sel:#E6F0FD; --sel-b:#3577DC;
+  --en:#3577DC; --ma:#7F52DE; --sc:#0E8F87; --ch:#C8414F; --hi:#A9652A; --so:#4A8A2E; --gold:#F2B10A; --sel:#E6F0FD; --sel-b:#3577DC;
   --display:"Fredoka","Noto Sans TC",system-ui,sans-serif;
   --body:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
 }
@@ -11,12 +11,12 @@
   --bg:#111916; --card:#1B2520; --fg:#E7EFE9; --muted:#9BABA2; --line:#2D3B34;
   --brand:#E8842A; --brand-d:#A85810; --brand-soft:#3A2A1A;
   --ok:#3DB867; --ok-d:#23803F; --ok-bg:#15321E; --bad:#EE6468; --bad-d:#B03A3E; --bad-bg:#3A1C1D;
-  --en:#6CA0F0; --ma:#A485F0; --sc:#2DBAB0; --gold:#F5C032; --sel:#1C2E47; --sel-b:#6CA0F0; color-scheme:dark}}
+  --en:#6CA0F0; --ma:#A485F0; --sc:#2DBAB0; --ch:#EE7480; --hi:#DDA060; --so:#82C266; --gold:#F5C032; --sel:#1C2E47; --sel-b:#6CA0F0; color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#111916; --card:#1B2520; --fg:#E7EFE9; --muted:#9BABA2; --line:#2D3B34;
   --brand:#E8842A; --brand-d:#A85810; --brand-soft:#3A2A1A;
   --ok:#3DB867; --ok-d:#23803F; --ok-bg:#15321E; --bad:#EE6468; --bad-d:#B03A3E; --bad-bg:#3A1C1D;
-  --en:#6CA0F0; --ma:#A485F0; --sc:#2DBAB0; --gold:#F5C032; --sel:#1C2E47; --sel-b:#6CA0F0; color-scheme:dark}
+  --en:#6CA0F0; --ma:#A485F0; --sc:#2DBAB0; --ch:#EE7480; --hi:#DDA060; --so:#82C266; --gold:#F5C032; --sel:#1C2E47; --sel-b:#6CA0F0; color-scheme:dark}
 html,body{height:100%}
 body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:16px;line-height:1.5;-webkit-tap-highlight-color:transparent}
 *{box-sizing:border-box}
@@ -212,3 +212,5 @@ input.txt{width:100%;font:500 18px var(--body);padding:12px 14px;border-radius:1
 .banner button{flex:none;border:0;background:var(--brand);color:#fff;border-radius:10px;padding:6px 12px;font-weight:700;cursor:pointer}
 .pic img{max-width:100%;max-height:220px;border-radius:14px}
 .linkbtn{background:none;border:0;color:var(--brand);font-weight:700;cursor:pointer;padding:4px;font-size:15px}
+
+.gradebar{display:flex;align-items:center;justify-content:space-between;gap:8px}
