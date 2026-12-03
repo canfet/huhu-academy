@@ -334,6 +334,33 @@ function importContent_() {
   console.log('匯入 ' + c.units.length + ' 個單元、' + c.questions.length + ' 道題目');
 }
 
+/** 只匯入試算表裡還沒有的單元和題目（依單元代號、題號判斷），不會改到已經存在的內容。 */
+function importNewContent() {
+  const url = props_().getProperty('SITE_URL') + '/data/content.json';
+  const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('讀不到題庫：' + url);
+  const c = JSON.parse(res.getContentText('UTF-8'));
+  const append = (key, rows, idOf, idCol) => {
+    const sh = sheet_(key), def = SHEETS[key], n = sh.getLastRow() - 1;
+    const have = new Set(n > 0 ? sh.getRange(2, idCol + 1, n, 1).getDisplayValues().map(r => String(r[0]).trim()) : []);
+    const add = rows.filter(r => !have.has(idOf(r)));
+    if (!add.length) return 0;
+    const start = sh.getLastRow() + 1;
+    sh.getRange(start, 1, add.length, def.text).setNumberFormat('@');
+    sh.getRange(start, 1, add.length, def.headers.length).setValues(add);
+    sh.getRange(start, def.check, add.length, 1).insertCheckboxes().check();
+    return add.length;
+  };
+  const u = append('units', c.units.map(u => [u.subject, u.unit, u.name, u.grade, String(u.order), u.levels, true]), r => r[1], 1);
+  const q = append('questions', c.questions.map(q => [q.id, q.unit, String(q.level), q.type, q.prompt, q.pic, q.answer, q.options, q.extra, q.explain, true]), r => r[0], 0);
+  clearCache();
+  return { units: u, questions: q };
+}
+function menuImportNew_() {
+  const r = importNewContent();
+  SpreadsheetApp.getUi().alert(r.questions || r.units ? '新增了 ' + r.units + ' 個單元、' + r.questions + ' 道題目，學生重新整理網頁就看得到。' : '沒有需要新增的題目，試算表已經是最新的。');
+}
+
 /** 改完題目想馬上生效：清除題庫快取（不然最多 10 分鐘後自動更新）。 */
 function clearCache() {
   const cache = CacheService.getScriptCache();
@@ -359,6 +386,7 @@ function onOpen() {
     .addItem('暫停／開放註冊', 'menuToggleRegister_')
     .addSeparator()
     .addItem('清除過期登入紀錄', 'cleanupSessions')
+    .addItem('匯入新增題目（不覆蓋已改內容）', 'menuImportNew_')
     .addItem('重新匯入預設題庫（會覆蓋題庫）', 'menuImport_')
     .addToUi();
 }

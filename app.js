@@ -32,7 +32,7 @@ const GRADES = ['小三', '小四', '小五', '小六', '國一', '國二', '國
 const SUBJECTS = {
   en: { name: '英文', short: '英', color: 'var(--en)' },
   ma: { name: '數學', short: '數', color: 'var(--ma)' },
-  sc: { name: '理化', short: '理', color: 'var(--sc)' },
+  sc: { name: '自然', short: '自', color: 'var(--sc)' },
 };
 const ORDER = ['en', 'ma', 'sc'];
 const TYPE = { mc: '選擇題', listen: '聽音選圖', spell: '拼出單字', fill: '填空', line: '數線', match: '配對' };
@@ -297,7 +297,7 @@ VIEWS.loading = () => `<div class="scr center" style="justify-content:center">${
 
 /* ---------- 歡迎、註冊、登入 ---------- */
 VIEWS.welcome = () => `<div class="scr" style="padding-bottom:32px">
-  <div class="hero">${cat('happy', 132, 'bob')}<div class="brand">虎虎學堂<small>每天 5 分鐘，英文、數學、理化一起練</small></div></div>
+  <div class="hero">${cat('happy', 132, 'bob')}<div class="brand">虎虎學堂<small>每天 5 分鐘，英文、數學、自然一起練</small></div></div>
   ${API ? `<button class="btn" onclick="openRegister()">我是新同學，建立帳號</button>
   <button class="btn ghost" onclick="F={name:'',pin:''};go('login')">我已經有帳號，登入</button>
   <button class="linkbtn" onclick="F={name:'',grade:1,goal:50};go('guest')">先試玩，不登入</button>

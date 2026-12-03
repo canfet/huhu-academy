@@ -316,7 +316,10 @@ level("sc-4", 3, [
     Q("mc", "胃酸過多覺得不舒服時，醫生常開的胃藥是什麼性質？", "弱鹼性", "強酸性|弱酸性|中性", "", "弱鹼性的胃藥可以中和過多的胃酸。"),
 ])
 
-out = {"version": 1, "units": UNITS, "questions": QUESTIONS}
+# 第二批（12 個單元、180 題）
+exec((pathlib.Path(__file__).resolve().parent / "content_batch2.py").read_text(encoding="utf-8"))
+
+out = {"version": 2, "units": UNITS, "questions": QUESTIONS}
 p = pathlib.Path(__file__).resolve().parent.parent / "data" / "content.json"
 p.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
 print(f"{len(UNITS)} units, {len(QUESTIONS)} questions -> {p}")
