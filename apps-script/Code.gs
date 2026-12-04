@@ -488,6 +488,17 @@ function importNewContent() {
     return add.length;
   };
   const u = append('units', c.units.map(u => [u.subject, u.unit, u.name, u.grade, String(u.order), u.levels, true]), r => r[1], 1);
+  // 已經有的單元：如果預設題庫的關卡比較多，只把多出來的關卡名稱接在後面（老師改過的名稱不動）
+  const ush = sheet_('units'), un = ush.getLastRow() - 1;
+  if (un > 0) {
+    const def = {}; c.units.forEach(x => { def[x.unit] = String(x.levels).split('|'); });
+    const rng = ush.getRange(2, 1, un, 6), vals = rng.getDisplayValues(); let grown = 0;
+    vals.forEach((row, i) => {
+      const d = def[String(row[1]).trim()], have = String(row[5]).split('|').filter(String);
+      if (d && d.length > have.length) { ush.getRange(i + 2, 6).setValue(have.concat(d.slice(have.length)).join('|')); grown++; }
+    });
+    if (grown) console.log('擴充關卡的單元數：' + grown);
+  }
   const q = append('questions', c.questions.map(q => [q.id, q.unit, String(q.level), q.type, q.prompt, q.pic, q.answer, q.options, q.extra, q.explain, true]), r => r[0], 0);
   clearCache();
   return { units: u, questions: q };

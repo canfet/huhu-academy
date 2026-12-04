@@ -33,6 +33,15 @@ def level(uid, lv, rows):
                           "prompt": prompt, "pic": pic, "answer": answer, "options": options,
                           "extra": extra, "explain": explain})
 
+def more(uid, names, *levels):
+    """替已經有的單元加關卡：names 是新關卡名稱，levels 是每一關的題目。"""
+    u = next(x for x in UNITS if x["unit"] == uid)
+    have = u["levels"].split("|")
+    start = len(have) + 1
+    u["levels"] = "|".join(have + list(names))
+    for i, rows in enumerate(levels):
+        level(uid, start + i, rows)
+
 # Q(type, prompt, answer, options, extra, explain, pic)
 def Q(t, prompt, answer="", options="", extra="", explain="", pic=""):
     return (t, prompt, answer, options, extra, explain, pic)
@@ -320,8 +329,12 @@ level("sc-4", 3, [
 exec((pathlib.Path(__file__).resolve().parent / "content_batch2.py").read_text(encoding="utf-8"))
 exec((pathlib.Path(__file__).resolve().parent / "content_batch3.py").read_text(encoding="utf-8"))
 exec((pathlib.Path(__file__).resolve().parent / "content_batch4.py").read_text(encoding="utf-8"))
+# 每個單元擴充到 5 關
+for _f in ["content_more_en.py", "content_more_ma.py", "content_more_sc.py", "content_more_ch.py", "content_more_hi.py", "content_more_so.py"]:
+    _p = pathlib.Path(__file__).resolve().parent / _f
+    if _p.exists(): exec(_p.read_text(encoding="utf-8"))
 
-out = {"version": 4, "units": UNITS, "questions": QUESTIONS}
+out = {"version": 5, "units": UNITS, "questions": QUESTIONS}
 p = pathlib.Path(__file__).resolve().parent.parent / "data" / "content.json"
 p.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
 print(f"{len(UNITS)} units, {len(QUESTIONS)} questions -> {p}")
