@@ -4,6 +4,11 @@
  */
 'use strict';
 const CFG = window.HUHU_CONFIG || {};
+/* 畫面主題：auto 跟著手機、light 淺色、dark 深色 */
+let THEME = (() => { try { return localStorage.getItem('huhu-theme') || 'auto'; } catch (e) { return 'auto'; } })();
+function applyTheme() { const r = document.documentElement; if (THEME === 'auto') r.removeAttribute('data-theme'); else r.setAttribute('data-theme', THEME); }
+function setTheme(t) { THEME = t; try { localStorage.setItem('huhu-theme', t); } catch (e) { } applyTheme(); render(); }
+applyTheme();
 /* 伺服器網址不寫在網站上：每台裝置第一次用「連線碼」連線後，存在這台裝置裡。 */
 const GAS_RE = /^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]{20,200})\/exec$/;
 function codeToUrl(code) {
@@ -86,6 +91,7 @@ const ICON = {
   speaker: '<svg width="46" height="46" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="#fff"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/></svg>',
   learn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="currentColor"/></svg>',
   rank: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M5 20v-6h4v6M10 20V8h4v12M15 20v-9h4v9" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linejoin="round"/></svg>',
+  battle: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l9 9M4 4h4M4 4v4M20 4l-9 9M20 4h-4M20 4v4M7 14l-3 3 3 3 3-3M17 14l3 3-3 3-3-3" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   parent: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5" fill="currentColor"/><circle cx="17" cy="10" r="2.6" fill="currentColor"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0zM14.5 20a4.5 4.5 0 0 1 7.5-3.4V20z" fill="currentColor"/></svg>',
   lock: '<svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" stroke-width="2.4" fill="none"/></svg>',
   check: '<svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="#fff" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -300,10 +306,10 @@ function seedDemo() {
 
 /* ---------- 畫面切換 ---------- */
 let view = 'loading', curSubj = 'en', curUnit = null, L = null, D = null, F = {}, busy = false, formErr = '', confirmReset = false;
-function go(v, arg) { view = v; if (arg !== undefined) { if (v === 'subject') curSubj = arg; if (v === 'map') curUnit = arg; } formErr = ''; render(); window.scrollTo(0, 0); }
+function go(v, arg) { if (v === 'rank') loadLB(); view = v; if (arg !== undefined) { if (v === 'subject') curSubj = arg; if (v === 'map') curUnit = arg; } formErr = ''; render(); window.scrollTo(0, 0); }
 function nav(on) {
   const b = (id, label, ic) => `<button class="${on === id ? 'on' : ''}" onclick="go('${id}')" ${on === id ? 'aria-current="page"' : ''}>${ICON[ic]}${label}</button>`;
-  return `<nav class="nav"><div class="in">${b('home', '學習', 'learn')}${b('rank', '排行', 'rank')}${b('parent', '家長', 'parent')}</div></nav>`;
+  return `<nav class="nav"><div class="in">${b('home', '學習', 'learn')}${b('battle', '對戰', 'battle')}${b('rank', '排行', 'rank')}${b('parent', '家長', 'parent')}</div></nav>`;
 }
 const VIEWS = {};
 function render() {
@@ -314,7 +320,7 @@ VIEWS.loading = () => `<div class="scr center" style="justify-content:center">${
 
 /* ---------- 歡迎、註冊、登入 ---------- */
 VIEWS.welcome = () => `<div class="scr" style="padding-bottom:32px">
-  <div class="hero">${cat('happy', 132, 'bob')}<div class="brand">虎虎學堂<small>每天 5 分鐘，英文、數學、自然一起練</small></div></div>
+  <div class="hero">${cat('happy', 132, 'bob')}<div class="brand">虎虎學堂<small>每天 5 分鐘，國文、英文、數學、自然、社會一起練</small></div></div>
   ${API ? `<button class="btn" onclick="openRegister()">我是新同學，建立帳號</button>
   <button class="btn ghost" onclick="F={name:'',pin:''};go('login')">我已經有帳號，登入</button>
   <button class="linkbtn" onclick="F={name:'',grade:1,goal:50};go('guest')">先試玩，不登入</button>
@@ -478,7 +484,7 @@ VIEWS.map = () => {
   const s = SUBJECTS[u.subject], prog = S.prog[u.id] || [], next = prog.filter(Boolean).length;
   const offs = [0, -70, 40, 80, -30, 50];
   const nodes = u.levels.map((lv, i) => {
-    const done = !!prog[i], isCur = !done && i === next, lock = !done && i > next;
+    const done = !!prog[i], isCur = !done && i === next, lock = false;
     const bg = done ? 'var(--gold)' : s.color, shadow = `0 6px 0 color-mix(in srgb,${bg} 65%,#000)`;
     return `<div class="node" style="transform:translateX(${offs[i % offs.length]}px)">
       <button class="nbtn ${lock ? 'lock' : ''} ${isCur ? 'cur' : ''}" ${lock ? 'disabled aria-label="未解鎖"' : `onclick="startLesson('${u.id}',${i})"`} style="${lock ? '' : `background:${bg};box-shadow:${shadow}`}">
@@ -489,7 +495,7 @@ VIEWS.map = () => {
   return `<div class="scr">
    <div class="maphead" style="background:${s.color}"><div><div class="small" style="opacity:.9;font-weight:700">${subjName(u.subject, u.range[0])}・${esc(u.grade)}</div><h2>${esc(u.name)}</h2></div><button class="back" onclick="go('subject','${u.subject}')">返回</button></div>
    <div class="path">${nodes}</div>
-   <p class="muted small" style="text-align:center;margin:0">完成一關才會解鎖下一關。全對拿 3 顆星。</p>
+   <p class="muted small" style="text-align:center;margin:0">建議照順序玩，也可以直接點想挑戰的關卡。全對拿 3 顆星。</p>
   </div>${nav('home')}`;
 };
 
@@ -512,7 +518,8 @@ function say(w) { try { const u = new SpeechSynthesisUtterance(w); u.lang = 'en-
 VIEWS.lesson = () => {
   const it = L.queue[L.idx], q = it.q;
   let h = `<div class="scr lesson" style="${L.answered || L.quit ? 'padding-bottom:230px' : ''}">
-   <div class="ltop"><button class="icon-btn" onclick="L.quit=true;render()" aria-label="離開這一關">✕</button><div class="pbar" role="progressbar" aria-valuenow="${L.done}" aria-valuemax="${L.total}"><i style="width:${L.done / L.total * 100}%"></i></div><div class="hearts" title="愛心">${ICON.heart}<span>${L.hearts}</span></div></div>
+   <div class="ltop"><button class="icon-btn" onclick="L.quit=true;render()" aria-label="離開這一關">✕</button><div class="pbar" role="progressbar" aria-valuenow="${L.done}" aria-valuemax="${L.total}"><i style="width:${L.done / L.total * 100}%"></i></div>${L.battle ? `<span class="num" style="font-weight:700">${L.done} / ${L.total}</span>` : `<div class="hearts" title="愛心">${ICON.heart}<span>${L.hearts}</span></div>`}</div>
+   ${L.battle ? `<div class="rivals" id="rivals">${rivalsHtml()}</div>` : ''}
    ${it.retry ? '<span class="retry">再試一次</span>' : ''}
    <div class="qtype">${TYPE[q.t]}</div>
    <h2 class="qp">${fmt(esc(q.p))}</h2>
@@ -528,8 +535,8 @@ VIEWS.lesson = () => {
       ${q.e ? `<div>${fmt(esc(q.e))}</div>` : ''}
       <button class="btn ${L.ok ? 'ok' : 'bad'}" onclick="next()" style="margin-top:6px" id="nextBtn">繼續</button></div></div>`;
   }
-  if (L.quit) h += `<div class="veil" onclick="L.quit=false;render()"></div><div class="sheet neutral"><div class="in"><div class="row">${cat('sad', 64)}<div><h3>要離開嗎？</h3><div class="muted">這一關的進度不會保存。</div></div></div>
-    <button class="btn" onclick="L.quit=false;render()">繼續作答</button><button class="btn ghost" onclick="go('map')">離開</button></div></div>`;
+  if (L.quit) h += `<div class="veil" onclick="L.quit=false;render()"></div><div class="sheet neutral"><div class="in"><div class="row">${cat('sad', 64)}<div><h3>要離開嗎？</h3><div class="muted">${L.battle ? '離開就算放棄這場對戰。' : '這一關的進度不會保存。'}</div></div></div>
+    <button class="btn" onclick="L.quit=false;render()">繼續作答</button><button class="btn ghost" onclick="${L.battle ? 'leaveBattle()' : "go('map')"}">離開</button></div></div>`;
   return h;
 };
 const isBig = o => !/[㐀-鿿A-Za-z]/.test(o);
@@ -606,11 +613,17 @@ function finishQ() {
   const it = L.queue[L.idx], d = day(dkey());
   L.answered = true; d.t++; (S.subj[L.s] ||= { c: 0, t: 0 }).t++;
   if (L.ok) { d.c++; S.subj[L.s].c++; }
-  else { S.mist[it.q.id] = (S.mist[it.q.id] || 0) + 1; L.wrong.add(it.q.id); L.hearts--; }
+  else { S.mist[it.q.id] = (S.mist[it.q.id] || 0) + 1; L.wrong.add(it.q.id); if (!L.battle) L.hearts--; }
   save();
 }
 function next() {
   const it = L.queue[L.idx];
+  if (L.battle) {
+    L.done++; if (L.ok) L.score++;
+    B.mine = { i: L.done, s: L.score, d: L.done >= L.total ? 1 : 0 }; pollRoom();
+    if (L.done >= L.total) return finishBattle();
+    L.idx++; L.autoplay = true; prepQ(); render(); window.scrollTo(0, 0); return;
+  }
   if (L.ok || it.q.t === 'match') L.done++; else L.queue.push({ ...it, retry: true });
   if (L.hearts <= 0) { touch(); return go('fail'); }
   if (L.done >= L.total) return finishLesson();
@@ -655,16 +668,176 @@ VIEWS.fail = () => `<div class="scr center" style="justify-content:center;paddin
    <button class="btn ghost" onclick="go('map')">回到地圖</button></div>`;
 
 /* ---------- 排行 ---------- */
+let LB = null, LBtab = 'week', LBerr = '', LBat = 0;
+const AVC = ['#E2725B', '#5B8DE2', '#C26BD6', '#3FAE7A', '#D9A21B', '#2BA3B5', '#D9577F'];
+const avColor = n => AVC[Array.from(String(n)).reduce((a, c) => a + c.codePointAt(0), 0) % AVC.length];
+const avatar = n => `<span class="av" style="background:${avColor(n)}">${esc(Array.from(n)[0] || '?')}</span>`;
+async function loadLB(force) {
+  if (!API || !SESSION || (!force && Date.now() - LBat < 60000)) return;
+  LBat = Date.now();
+  const r = await api('leaderboard', { token: SESSION.token });
+  if (r && r.ok) { LB = r; LBerr = ''; } else { LBerr = errMsg(r); LBat = 0; if (r && r.error === 'auth') setSync('auth'); }
+  if (view === 'rank') render();
+}
 VIEWS.rank = () => {
-  const people = [['小安', 320, '#E2725B'], ['阿哲', 275, '#5B8DE2'], ['子晴', 210, '#C26BD6'], ['志明', 150, '#3FAE7A'], ['宥恩', 95, '#D9A21B']];
-  const list = [...people, [S.name, weekXP(), 'var(--brand)', true]].sort((a, b) => b[1] - a[1]);
+  let body;
+  if (!API || !SESSION) body = `<div class="card sect"><p style="margin:0">${API ? '登入帳號後，就能看到所有同學的成績。' : '連線並登入帳號後，就能看到所有同學的成績。'}</p>
+    ${API ? `<button class="btn" onclick="F={name:'',pin:''};go('login')">登入</button>` : `<button class="btn" onclick="F={code:''};go('connect')">輸入連線碼</button>`}</div>`;
+  else if (!LB) body = LBerr ? `<p class="err">${esc(LBerr)}</p><button class="btn ghost" onclick="loadLB(true)">再試一次</button>` : '<div class="card"><p class="muted" style="margin:0">載入排行榜中…</p></div>';
+  else {
+    const mine = LBtab === 'week' ? weekXP() : S.xp;
+    const list = (LBtab === 'week' ? LB.week : LB.total).map(p => p.me ? Object.assign({}, p, { v: Math.max(p.v, mine) }) : p);
+    body = `<div class="chips"><button class="chip ${LBtab === 'week' ? 'on' : ''}" onclick="LBtab='week';render()">本週</button><button class="chip ${LBtab === 'total' ? 'on' : ''}" onclick="LBtab='total';render()">總經驗值</button></div>
+    <div class="card lb">${list.map(p => `<div class="lbr ${p.me ? 'me' : ''}"><span class="num" style="font-weight:700;color:${p.r <= 3 ? 'var(--brand)' : 'var(--muted)'}">${p.r}</span>${avatar(p.n)}<span style="font-weight:700;min-width:0">${esc(p.n)}${p.me ? '（你）' : ''}<span class="muted small" style="font-weight:500">　${GRADES[p.g] || ''}</span></span><span class="num" style="font-weight:700">${p.v} 點</span></div>`).join('') || '<p class="muted" style="margin:0">還沒有人上榜。</p>'}</div>
+    <p class="muted small" style="margin:0">共 ${LB.count} 位同學・每 2 分鐘更新一次${LBtab === 'week' ? '・本週＝最近 7 天' : ''}</p>`;
+  }
   return `<div class="scr">
-   <h1 style="font-size:24px">本週排行榜</h1>
-   <div class="demo">示範：除了你以外，同學都是假資料。</div>
-   <div class="card lb">${list.map((p, i) => `<div class="lbr ${p[3] ? 'me' : ''}"><span class="num" style="font-weight:700;color:${i < 3 ? 'var(--brand)' : 'var(--muted)'}">${i + 1}</span><span class="av" style="background:${p[2]}">${esc(Array.from(p[0])[0] || '?')}</span><span style="font-weight:700">${esc(p[0])}${p[3] ? '（你）' : ''}</span><span class="num" style="font-weight:700">${p[1]} 點</span></div>`).join('')}</div>
+   <div class="gradebar"><h1 style="font-size:24px">排行榜</h1>${SESSION && API ? `<button class="linkbtn" onclick="loadLB(true)">重新整理</button>` : ''}</div>
+   ${body}
    <div class="sect"><h2>我的徽章</h2>
     <div class="card badges">${BADGES.map(b => { const on = S.badges.includes(b.id); return `<div class="badge ${on ? '' : 'off'}"><span class="medal">${b.g}</span>${b.name}</div>`; }).join('')}</div></div>
   </div>${nav('rank')}`;
+};
+
+/* ---------- 連線對戰 ---------- */
+// 房間放在伺服器快取；每 2.5 秒問一次伺服器，順便回報自己的進度
+let B = null, polling = false;
+const BERR = {
+  no_room: '找不到這個房間，請確認房號。', room_started: '這場對戰已經開始了，等下一場吧。', room_full: '房間已經滿了（最多 4 人）。',
+  need_players: '至少要 2 個人才能開始。', not_host: '只有開房間的人可以按開始。', slow_down: '操作太快了，請稍等一下。',
+  auth: '登入已過期，請重新登入。', mismatch: '你和房主的題庫版本不同，請兩邊都重新整理網頁。',
+};
+const bErr = r => BERR[r && r.error] || errMsg(r);
+const bNow = () => Date.now() + (B && B.off || 0);
+function bState() { if (!B) B = { subj: ORDER.find(k => visibleUnitsOf(k).length) || 'en', unit: '', code: '', err: '' }; return B; }
+VIEWS.battle = () => {
+  const b = bState();
+  if (!API || !SESSION) return `<div class="scr"><h1 style="font-size:24px">連線對戰</h1>
+   <div class="card sect"><p style="margin:0">對戰要先登入帳號，才能和同學一起玩。</p>
+   ${API ? `<button class="btn" onclick="F={name:'',pin:''};go('login')">登入</button>` : `<button class="btn" onclick="F={code:''};go('connect')">輸入連線碼</button>`}</div></div>${nav('battle')}`;
+  const subs = ORDER.filter(k => visibleUnitsOf(k).length);
+  if (!subs.includes(b.subj)) b.subj = subs[0] || 'en';
+  const units = visibleUnitsOf(b.subj);
+  return `<div class="scr">
+   <h1 style="font-size:24px">連線對戰</h1>
+   <p class="muted" style="margin:0">2 到 4 位同學一起回答同一組題目，答對最多的人贏；一樣多就比誰先完成。</p>
+   ${b.err ? `<p class="err">${esc(b.err)}</p>` : ''}
+   <div class="card sect"><h2>加入同學的房間</h2>
+    <form class="row" onsubmit="event.preventDefault();joinRoom()"><input id="bcode" class="txt" inputmode="numeric" autocomplete="off" maxlength="4" placeholder="4 位數房號" value="${esc(b.code)}" oninput="B.code=this.value.replace(/\D/g,'').slice(0,4);this.value=B.code"><button class="btn" style="width:auto;flex:none;padding-inline:24px" ${busy ? 'disabled' : ''}>加入</button></form></div>
+   <div class="card sect"><h2>開新房間</h2>
+    <div class="chips">${subs.map(k => `<button class="chip ${b.subj === k ? 'on' : ''}" onclick="B.subj='${k}';B.unit='';render()">${subjName(k)}</button>`).join('')}</div>
+    <div class="opts">${units.map(u => `<button class="opt ${b.unit === u.id ? 'sel' : ''}" onclick="B.unit='${u.id}';render()">${esc(u.name)}<span class="muted small" style="font-weight:500">　${esc(u.grade)}</span></button>`).join('')}</div>
+    <button class="btn" onclick="newRoom()" ${!b.unit || busy ? 'disabled' : ''}>${b.unit ? '開房間' : '先選一個單元'}</button></div>
+  </div>${nav('battle')}`;
+};
+async function newRoom() {
+  const u = unitById(B.unit); if (!u || busy) return;
+  const qids = shuffle(u.levels.flatMap(l => l.qs)).slice(0, 8).map(q => q.id);
+  busy = true; B.err = ''; render();
+  const r = await api('battle_new', { token: SESSION.token, unit: u.id, qids });
+  busy = false;
+  if (r && r.ok) enterRoom(r); else { B.err = bErr(r); render(); }
+}
+async function joinRoom() {
+  if (busy) return;
+  if (!/^\d{4}$/.test(B.code)) { B.err = '房號是 4 位數字。'; return render(); }
+  busy = true; B.err = ''; render();
+  const r = await api('battle_join', { token: SESSION.token, code: B.code });
+  busy = false;
+  if (r && r.ok) enterRoom(r); else { B.err = bErr(r); render(); }
+}
+function enterRoom(r) {
+  if (r.qids.some(id => !QID[id])) { B.err = BERR.mismatch; api('battle_leave', { token: SESSION.token, code: r.code }); return render(); }
+  Object.assign(B, { room: r, code: r.code, off: r.now - Date.now(), started: false, mine: null, reward: null, err: '' });
+  clearInterval(B.timer); B.timer = setInterval(pollRoom, 2500);
+  clearInterval(B.cd); B.cd = setInterval(() => { if (view === 'room' && B.room && B.room.st === 'go') render(); }, 250);
+  go('room');
+}
+function stopBattle() { if (!B) return; clearInterval(B.timer); clearInterval(B.cd); B.timer = B.cd = null; }
+function leaveBattle() {
+  if (B && B.room && !(B.room.st === 'end')) api('battle_leave', { token: SESSION.token, code: B.room.code });
+  stopBattle(); if (B) B.room = null; L = null; go('battle');
+}
+async function pollRoom() {
+  if (!B || !B.room || polling) return;
+  if (!['room', 'lesson', 'bresult'].includes(view) || (view === 'lesson' && !(L && L.battle))) return stopBattle();
+  polling = true;
+  let r;
+  try { r = await api('battle_tick', Object.assign({ token: SESSION.token, code: B.room.code }, B.started && B.mine ? B.mine : {})); }
+  finally { polling = false; }
+  if (!B || !B.room) return;
+  if (r && r.ok) {
+    B.room = r; B.off = r.now - Date.now();
+    if (view === 'room' || view === 'bresult') render(); else updateRivals();
+    if (view === 'bresult' && r.st === 'end') settleBattle();
+  } else if (r && r.error === 'no_room') { stopBattle(); B.room = null; B.err = '房間已經關閉了。'; go('battle'); }
+}
+async function hostStart() {
+  if (busy) return; busy = true; render();
+  const r = await api('battle_start', { token: SESSION.token, code: B.room.code });
+  busy = false;
+  if (r && r.ok) { B.room = r; B.off = r.now - Date.now(); B.err = ''; } else B.err = bErr(r);
+  render();
+}
+const rankPlayers = ps => ps.slice().sort((a, b) => b.s - a.s || (a.d || 9e15) - (b.d || 9e15));
+function playerRows(r, showScore) {
+  const n = r.qids.length;
+  return rankPlayers(r.players).map((p, i) => `<div class="lbr ${p.me ? 'me' : ''}"><span class="num" style="font-weight:700;color:var(--muted)">${showScore ? i + 1 : ''}</span>${avatar(p.n)}<span style="font-weight:700;min-width:0">${esc(p.n)}${p.me ? '（你）' : ''}${p.host ? '<span class="muted small" style="font-weight:500">　房主</span>' : ''}</span><span class="num" style="font-weight:700">${showScore ? `${p.s} / ${n}` : ''}</span></div>`).join('');
+}
+VIEWS.room = () => {
+  const r = B.room, u = unitById(r.unit);
+  const cd = r.st === 'go' ? Math.ceil((r.t0 - bNow()) / 1000) : null;
+  if (cd !== null && cd <= 0) { setTimeout(startBattle, 0); }
+  return `<div class="scr">
+   <div class="maphead" style="background:${u ? SUBJECTS[u.subject].color : 'var(--brand)'}"><div><div class="small" style="opacity:.9;font-weight:700">連線對戰・${r.qids.length} 題</div><h2>${esc(u ? u.name : '')}</h2></div><button class="back" onclick="leaveBattle()">離開</button></div>
+   <div class="card center" style="padding:20px">${cd !== null ? `<div class="muted">準備開始</div><div class="roomcode num">${cd > 0 ? cd : 'GO!'}</div>`
+      : `<div class="muted">房號</div><div class="roomcode num">${r.code}</div><p class="muted small" style="margin:0">請同學到「對戰」頁輸入這個房號</p>`}</div>
+   ${B.err ? `<p class="err">${esc(B.err)}</p>` : ''}
+   <div class="sect"><h2>已加入（${r.players.length} / 4）</h2><div class="card lb">${playerRows(r, false)}</div></div>
+   ${cd === null ? (r.host ? `<button class="btn" onclick="hostStart()" ${r.players.length < 2 || busy ? 'disabled' : ''}>${r.players.length < 2 ? '等同學加入…' : '開始對戰'}</button>` : '<p class="muted" style="text-align:center;margin:0">等房主按「開始對戰」…</p>') : ''}
+  </div>`;
+};
+function startBattle() {
+  if (!B || !B.room || B.started || view !== 'room') return;
+  B.started = true;
+  const qs = B.room.qids.map(id => QID[id].q), u = unitById(B.room.unit);
+  L = { battle: true, u: B.room.unit, s: u ? u.subject : 'en', li: -1, queue: qs.map(q => ({ q, retry: false })), idx: 0, hearts: 99, done: 0, score: 0, total: qs.length, wrong: new Set(), start: Date.now(), autoplay: true };
+  B.mine = { i: 0, s: 0, d: 0 };
+  prepQ(); go('lesson');
+}
+function rivalsHtml() {
+  if (!B || !B.room) return '';
+  const n = B.room.qids.length;
+  return B.room.players.map(p => { const i = p.me ? L.done : p.i, sc = p.me ? L.score : p.s; return `<div class="rv ${p.me ? 'me' : ''}"><span class="rvn">${esc(p.n)}${p.me ? '（你）' : ''}</span><div class="pbar"><i style="width:${i / n * 100}%;background:${p.me ? 'var(--ok)' : avColor(p.n)}"></i></div><b class="num">${sc}</b></div>`; }).join('');
+}
+function updateRivals() { const el = document.getElementById('rivals'); if (el) el.innerHTML = rivalsHtml(); }
+function gainXP(xp, sec) {
+  const k = dkey(), d = day(k), before = d.xp;
+  d.xp += xp; d.sec += sec; S.xp += xp;
+  if (before < S.goal && d.xp >= S.goal) { S.streak = S.last === addDays(-1) ? S.streak + 1 : (S.last === k ? S.streak : 1); S.last = k; }
+  if (S.xp >= 500 && !S.badges.includes('xp500')) S.badges.push('xp500');
+  touch();
+}
+function finishBattle() {
+  B.base = L.score * 5; gainXP(B.base, Math.round((Date.now() - L.start) / 1000));
+  go('bresult'); pollRoom();
+}
+function settleBattle() {
+  if (B.reward) return;
+  const ps = rankPlayers(B.room.players), rank = ps.findIndex(p => p.me) + 1, win = rank === 1 && ps.length > 1;
+  if (win) gainXP(10, 0);
+  B.reward = { rank, xp: B.base + (win ? 10 : 0) };
+  stopBattle(); render();
+}
+VIEWS.bresult = () => {
+  const r = B.room, end = r.st === 'end' && B.reward, win = end && B.reward.rank === 1;
+  return `<div class="scr center" style="justify-content:center;padding-bottom:32px">
+   ${cat(win ? 'joy' : 'happy', 110, 'bob')}
+   <div class="big-title">${!end ? '等其他同學完成…' : win ? '你贏了！' : `第 ${B.reward.rank} 名`}</div>
+   <div class="card lb" style="align-self:stretch">${playerRows(r, true)}</div>
+   ${end ? `<div class="newbadge">${ICON.bolt.replace('currentColor', 'var(--gold)')}獲得 ${B.reward.xp} 點經驗值${win ? '（含勝利獎勵 10 點）' : ''}</div>` : `<p class="muted small" style="margin:0">你答對 ${L ? L.score : 0} 題，已經先拿到 ${B.base} 點經驗值。</p>`}
+   <button class="btn" onclick="leaveBattle()">${end ? '再來一場' : '先離開'}</button>
+  </div>`;
 };
 
 /* ---------- 家長 ---------- */
@@ -695,6 +868,9 @@ VIEWS.parent = () => {
    <div class="card sect"><h2>每日目標</h2>
     <div class="chips">${[30, 50, 100].map(n => `<button class="chip ${S.goal === n ? 'on' : ''}" onclick="S.goal=${n};touch();render()">${n} 點</button>`).join('')}</div>
     <p class="note">一關大約 5 分鐘，可拿 40 到 70 點。</p></div>
+   <div class="card sect"><h2>畫面顏色</h2>
+    <div class="chips">${[['auto', '跟著手機'], ['light', '淺色'], ['dark', '深色']].map(([k, n]) => `<button class="chip ${THEME === k ? 'on' : ''}" onclick="setTheme('${k}')">${n}</button>`).join('')}</div>
+    <p class="note">手機開夜間模式時，畫面會自動變成深色。如果看不清楚，可以固定成淺色。</p></div>
    <div class="card sect"><h2>帳號</h2>${account}</div>
    <div class="card sect"><h2>連線</h2>${API && !CFG.apiUrl ? `<p class="note">這台裝置已經連上虎虎學堂伺服器。要讓另一台裝置連線，用它的相機掃下面的 QR 碼。</p>
     <div id="qr" style="display:flex;flex-direction:column;align-items:center"></div>
@@ -744,3 +920,4 @@ async function boot() {
   }
 }
 boot();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });

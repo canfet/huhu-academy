@@ -24,7 +24,7 @@ const U = { id: 0, name: 1, key: 2, salt: 3, hash: 4, grade: 5, goal: 6, created
 const UCOLS = 14;
 
 const LIMITS = {
-  globalPerMin: 600,        // 全站每分鐘最多請求數
+  globalPerMin: 1000,       // 全站每分鐘最多請求數（對戰時每人約每 3 秒一次）
   registerPerHour: 30,      // 每小時最多註冊數（可用 REGISTER_PER_HOUR 覆蓋）
   loginFailPerName: 5,      // 同一暱稱連續錯幾次就鎖
   lockSeconds: 900,         // 鎖多久（秒）
@@ -37,6 +37,10 @@ const LIMITS = {
   powPrefix: '000',         // 註冊運算難度（0 越多越難）
   hashRounds: 300,          // 密碼雜湊次數
   contentCacheSec: 600,     // 題庫快取秒數
+  battlePer10Min: 300,      // 每位學生 10 分鐘內最多對戰請求數
+  battleQuestions: 8,       // 對戰題數
+  battleMaxPlayers: 4,      // 一個房間最多幾人
+  battleSeconds: 300,       // 對戰開始後最多幾秒就結算
 };
 
 /* ================= 網址進入點 ================= */
@@ -71,6 +75,12 @@ function route_(req) {
       case 'load': return load_(req);
       case 'save': return writesOff ? err_('maintenance') : save_(req);
       case 'logout': return logout_(req);
+      case 'leaderboard': return leaderboard_(req);
+      case 'battle_new': return battleNew_(req);
+      case 'battle_join': return battleJoin_(req);
+      case 'battle_start': return battleStart_(req);
+      case 'battle_tick': return battleTick_(req);
+      case 'battle_leave': return battleLeave_(req);
       default: return err_('unknown_action');
     }
   } catch (x) {
@@ -195,6 +205,130 @@ function userPayload_(v) {
   return { profile: { id: v[U.id], name: v[U.name], grade: Number(v[U.grade]) || 0, goal: Number(v[U.goal]) || 50 }, rev: Number(v[U.rev]) || 0, data: parse_(v[U.data]) };
 }
 function parse_(s) { try { return s ? JSON.parse(s) : null; } catch (x) { return null; } }
+
+/* ================= 排行榜 ================= */
+// 只回傳暱稱、年級、經驗值；每 2 分鐘重新計算一次
+function leaderboard_(r) {
+  const uid = auth_(r.token); if (!uid) return err_('auth');
+  const cache = CacheService.getScriptCache();
+  let lb = parse_(getChunked_(cache, 'lb'));
+  if (!lb) {
+    const sh = sheet_('users'), n = sh.getLastRow() - 1, keys = [];
+    for (let i = 0; i < 7; i++) keys.push(new Date(Date.now() + 8 * 3600e3 - i * 864e5).toISOString().slice(0, 10)); // 臺灣時間最近 7 天
+    const rows = n > 0 ? sh.getRange(2, 1, n, UCOLS).getValues() : [];
+    lb = rows.filter(v => v[U.id] && v[U.name]).map(v => {
+      const d = parse_(v[U.data]) || {}, days = d.days || {};
+      return { id: String(v[U.id]), n: String(v[U.name]), g: Number(v[U.grade]) || 0, w: keys.reduce((a, k) => a + ((days[k] || {}).xp || 0), 0), x: Number(v[U.xp]) || 0 };
+    });
+    putChunked_(cache, 'lb', JSON.stringify(lb), 120);
+  }
+  const pack = (key) => {
+    const all = lb.slice().sort((a, b) => b[key] - a[key] || a.n.localeCompare(b.n));
+    const top = all.slice(0, 50).map((p, i) => ({ r: i + 1, n: p.n, g: p.g, v: p[key], me: p.id === uid }));
+    const mi = all.findIndex(p => p.id === uid);
+    if (mi >= 50) top.push({ r: mi + 1, n: all[mi].n, g: all[mi].g, v: all[mi][key], me: true });
+    return top;
+  };
+  return ok_({ week: pack('w'), total: pack('x'), count: lb.length });
+}
+
+/* ================= 連線對戰 ================= */
+// 房間只放在快取（20 分鐘自動消失），不寫進試算表
+function battleUser_(r) {
+  const uid = auth_(r.token); if (!uid) return { e: err_('auth') };
+  if (!rateOk_('b:' + uid, LIMITS.battlePer10Min, 600)) return { e: err_('slow_down') };
+  return { uid: uid };
+}
+function roomGet_(code) { return /^\d{4}$/.test(String(code || '')) ? parse_(CacheService.getScriptCache().get('room:' + code)) : null; }
+function roomPut_(room) { CacheService.getScriptCache().put('room:' + room.code, JSON.stringify(room), 1200); }
+function roomView_(room, uid) {
+  const now = Date.now();
+  if (room.st === 'go' && now > room.t0 + LIMITS.battleSeconds * 1000) room.st = 'end';
+  const ps = Object.keys(room.p).map(k => { const p = room.p[k]; return { n: p.n, i: p.i, s: p.s, d: p.d, me: k === uid, host: k === room.host }; });
+  if (room.st === 'go' && ps.every(p => p.d)) room.st = 'end';
+  return ok_({ code: room.code, unit: room.unit, qids: room.qids, st: room.st, t0: room.t0, now: now, host: room.host === uid, players: ps });
+}
+function userName_(uid) {
+  const sh = sheet_('users'), row = findRow_(sh, U.id, uid);
+  return row ? String(sh.getRange(row, U.name + 1).getValue()) : null;
+}
+function battleNew_(r) {
+  const u = battleUser_(r); if (u.e) return u.e;
+  const qids = Array.isArray(r.qids) ? r.qids.map(String).filter(x => /^[A-Za-z0-9_-]{1,40}$/.test(x)).slice(0, LIMITS.battleQuestions) : [];
+  if (qids.length < 3 || !/^[A-Za-z0-9_-]{1,30}$/.test(String(r.unit || ''))) return err_('bad_data');
+  const name = userName_(u.uid); if (!name) return err_('auth');
+  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try {
+    let code = '';
+    for (let k = 0; k < 20 && !code; k++) { const c = String(1000 + Math.floor(Math.random() * 9000)); if (!roomGet_(c)) code = c; }
+    if (!code) return err_('busy');
+    const room = { code: code, unit: String(r.unit), qids: qids, host: u.uid, st: 'wait', t0: 0, p: {} };
+    room.p[u.uid] = { n: name, i: 0, s: 0, d: 0 };
+    roomPut_(room);
+    return roomView_(room, u.uid);
+  } finally { lock.releaseLock(); }
+}
+function battleJoin_(r) {
+  const u = battleUser_(r); if (u.e) return u.e;
+  if (!rateOk_('bj:' + u.uid, 20, 60)) return err_('slow_down'); // 防止亂猜房號
+  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try {
+    const room = roomGet_(r.code); if (!room) return err_('no_room');
+    if (!room.p[u.uid]) {
+      if (room.st !== 'wait') return err_('room_started');
+      if (Object.keys(room.p).length >= LIMITS.battleMaxPlayers) return err_('room_full');
+      const name = userName_(u.uid); if (!name) return err_('auth');
+      room.p[u.uid] = { n: name, i: 0, s: 0, d: 0 };
+      roomPut_(room);
+    }
+    return roomView_(room, u.uid);
+  } finally { lock.releaseLock(); }
+}
+function battleStart_(r) {
+  const u = battleUser_(r); if (u.e) return u.e;
+  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try {
+    const room = roomGet_(r.code); if (!room || !room.p[u.uid]) return err_('no_room');
+    if (room.host !== u.uid) return err_('not_host');
+    if (room.st === 'wait') {
+      if (Object.keys(room.p).length < 2) return err_('need_players');
+      room.st = 'go'; room.t0 = Date.now() + 4000; roomPut_(room);
+    }
+    return roomView_(room, u.uid);
+  } finally { lock.releaseLock(); }
+}
+function battleTick_(r) {
+  const u = battleUser_(r); if (u.e) return u.e;
+  let room = roomGet_(r.code); if (!room || !room.p[u.uid]) return err_('no_room');
+  const me = room.p[u.uid], n = room.qids.length;
+  if (room.st === 'go' && r.i !== undefined) {
+    const i = clampInt_(r.i, 0, n, me.i), s = clampInt_(r.s, 0, i, me.s);
+    if (i > me.i || s > me.s || (r.d && !me.d)) {
+      const lock = LockService.getScriptLock(); lock.waitLock(10000);
+      try {
+        room = roomGet_(r.code); const p = room && room.p[u.uid]; if (!p) return err_('no_room');
+        p.i = Math.max(p.i, i); p.s = Math.max(p.s, Math.min(s, p.i)); if (r.d || p.i >= n) p.d = p.d || Date.now();
+        roomPut_(room);
+      } finally { lock.releaseLock(); }
+    }
+  }
+  return roomView_(room, u.uid);
+}
+function battleLeave_(r) {
+  const u = battleUser_(r); if (u.e) return u.e;
+  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try {
+    const room = roomGet_(r.code); if (!room || !room.p[u.uid]) return ok_();
+    if (room.st === 'wait') {
+      delete room.p[u.uid];
+      const left = Object.keys(room.p);
+      if (!left.length) { CacheService.getScriptCache().remove('room:' + room.code); return ok_(); }
+      if (room.host === u.uid) room.host = left[0];
+    } else room.p[u.uid].d = room.p[u.uid].d || Date.now();
+    roomPut_(room);
+    return ok_();
+  } finally { lock.releaseLock(); }
+}
 
 /* ================= 登入權杖 ================= */
 function newSession_(uid) {
