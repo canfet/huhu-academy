@@ -133,7 +133,7 @@ function register_(r) {
   const perHour = Number(p.getProperty('REGISTER_PER_HOUR')) || LIMITS.registerPerHour;
   if (!rateOk_('reg', perHour, 3600)) return err_('busy_register');
 
-  const grade = clampInt_(r.grade, 0, 6, 0), goal = [30, 50, 100].indexOf(Number(r.goal)) >= 0 ? Number(r.goal) : 50;
+  const grade = clampInt_(r.grade, 0, 7, 0), goal = [30, 50, 100].indexOf(Number(r.goal)) >= 0 ? Number(r.goal) : 50;
   const key = name.toLowerCase();
   const lock = LockService.getScriptLock(); lock.waitLock(15000);
   let id;
@@ -224,14 +224,17 @@ function leaderboard_(r) {
     });
     putChunked_(cache, 'lb', JSON.stringify(lb), 120);
   }
+  const hasGrade = r.grade !== undefined && r.grade !== '' && r.grade !== null && isFinite(Number(r.grade));
+  const gFilter = hasGrade ? clampInt_(r.grade, 0, 7, -1) : -1;
+  const pool = gFilter >= 0 ? lb.filter(p => p.g === gFilter) : lb;
   const pack = (key) => {
-    const all = lb.slice().sort((a, b) => b[key] - a[key] || a.n.localeCompare(b.n));
+    const all = pool.slice().sort((a, b) => b[key] - a[key] || a.n.localeCompare(b.n));
     const top = all.slice(0, 50).map((p, i) => ({ r: i + 1, n: p.n, g: p.g, v: p[key], me: p.id === uid }));
     const mi = all.findIndex(p => p.id === uid);
     if (mi >= 50) top.push({ r: mi + 1, n: all[mi].n, g: all[mi].g, v: all[mi][key], me: true });
     return top;
   };
-  return ok_({ week: pack('w'), total: pack('x'), count: lb.length });
+  return ok_({ week: pack('w'), total: pack('x'), count: lb.length, gradeCount: pool.length });
 }
 
 /* ================= 連線對戰 ================= */
@@ -334,11 +337,20 @@ function battleLeave_(r) {
 
 /* ================= 登入權杖 ================= */
 function newSession_(uid) {
+  maybeCleanupSessions_();
   const token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
   const h = sha256_(token), now = new Date();
   sheet_('sessions').appendRow([h, uid, now, new Date(now.getTime() + LIMITS.sessionDays * 864e5)]);
   CacheService.getScriptCache().put('tok:' + h, uid, 21600);
   return token;
+}
+function maybeCleanupSessions_() {
+  try {
+    const p = props_(), now = Date.now(), last = Number(p.getProperty('LAST_SESSION_CLEANUP') || 0);
+    if (now - last < 864e5) return;
+    p.setProperty('LAST_SESSION_CLEANUP', String(now));
+    cleanupSessions();
+  } catch (e) { }
 }
 function auth_(token) {
   token = String(token || ''); if (!/^[0-9a-f]{64}$/.test(token)) return null;
@@ -356,7 +368,7 @@ function sanitize_(d) {
   const num = (x, max) => { x = Number(x); return isFinite(x) && x >= 0 ? Math.min(Math.floor(x), max) : 0; };
   const o = {
     name: '', xp: num(d.xp, 1e7), streak: num(d.streak, 10000), last: /^\d{4}-\d\d-\d\d$/.test(d.last) ? d.last : '',
-    goal: [30, 50, 100].indexOf(Number(d.goal)) >= 0 ? Number(d.goal) : 50, grade: num(d.grade, 6),
+    goal: [30, 50, 100].indexOf(Number(d.goal)) >= 0 ? Number(d.goal) : 50, grade: num(d.grade, 7),
     days: {}, prog: {}, subj: {}, mist: {}, badges: [],
   };
   o.name = cleanName_(d.name) || '';
@@ -516,11 +528,18 @@ function clearCache() {
   cache.removeAll(keys);
 }
 
-/** 刪除已過期的登入紀錄（可以設定每週自動執行）。 */
+/** 刪除已過期的登入紀錄（系統也會每天自動清理一次，不需手動排程）。 */
 function cleanupSessions() {
-  const sh = sheet_('sessions'), n = sh.getLastRow() - 1; if (n < 1) return;
-  const now = new Date(), vals = sh.getRange(2, 4, n, 1).getValues();
-  for (let i = n - 1; i >= 0; i--) if (new Date(vals[i][0]) < now) sh.deleteRow(i + 2);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return;
+  try {
+    const sh = sheet_('sessions'), n = sh.getLastRow() - 1; if (n < 1) return;
+    const now = new Date(), vals = sh.getRange(2, 1, n, 4).getValues();
+    const keep = vals.filter(v => v[0] && new Date(v[3]) >= now);
+    if (keep.length === n) return;
+    sh.getRange(2, 1, n, 4).clearContent();
+    if (keep.length) sh.getRange(2, 1, keep.length, 4).setValues(keep);
+  } finally { lock.releaseLock(); }
 }
 
 /* ---- 試算表選單 ---- */
