@@ -213,22 +213,23 @@ function parse_(s) { try { return s ? JSON.parse(s) : null; } catch (x) { return
 function leaderboard_(r) {
   const uid = auth_(r.token); if (!uid) return err_('auth');
   const cache = CacheService.getScriptCache();
-  let lb = parse_(getChunked_(cache, 'lb'));
-  if (!lb) {
+  let lb = null;
+  try { lb = parse_(getChunked_(cache, 'lb')); } catch (e) { lb = null; }
+  if (!Array.isArray(lb)) {
     const sh = sheet_('users'), n = sh.getLastRow() - 1, keys = [];
     for (let i = 0; i < 7; i++) keys.push(new Date(Date.now() + 8 * 3600e3 - i * 864e5).toISOString().slice(0, 10)); // 臺灣時間最近 7 天
     const rows = n > 0 ? sh.getRange(2, 1, n, UCOLS).getValues() : [];
     lb = rows.filter(v => v[U.id] && v[U.name]).map(v => {
-      const d = parse_(v[U.data]) || {}, days = d.days || {};
-      return { id: String(v[U.id]), n: String(v[U.name]), g: Number(v[U.grade]) || 0, w: keys.reduce((a, k) => a + ((days[k] || {}).xp || 0), 0), x: Number(v[U.xp]) || 0 };
+      const p = parse_(v[U.data]), d = p && typeof p === 'object' ? p : {}, days = d.days && typeof d.days === 'object' ? d.days : {};
+      return { id: String(v[U.id]), n: String(v[U.name]), g: Number(v[U.grade]) || 0, w: keys.reduce((a, k) => a + ((days[k] && Number(days[k].xp)) || 0), 0), x: Number(v[U.xp]) || 0 };
     });
-    putChunked_(cache, 'lb', JSON.stringify(lb), 120);
+    try { putChunked_(cache, 'lb', JSON.stringify(lb), 120); } catch (e) { }
   }
   const hasGrade = r.grade !== undefined && r.grade !== '' && r.grade !== null && isFinite(Number(r.grade));
   const gFilter = hasGrade ? clampInt_(r.grade, 0, 7, -1) : -1;
   const pool = gFilter >= 0 ? lb.filter(p => p.g === gFilter) : lb;
   const pack = (key) => {
-    const all = pool.slice().sort((a, b) => b[key] - a[key] || a.n.localeCompare(b.n));
+    const all = pool.slice().sort((a, b) => (b[key] - a[key]) || String(a.n).localeCompare(String(b.n)));
     const top = all.slice(0, 50).map((p, i) => ({ r: i + 1, n: p.n, g: p.g, v: p[key], me: p.id === uid }));
     const mi = all.findIndex(p => p.id === uid);
     if (mi >= 50) top.push({ r: mi + 1, n: all[mi].n, g: all[mi].g, v: all[mi][key], me: true });
@@ -381,7 +382,7 @@ function sanitize_(d) {
     const x = d.subj[k] || {}; o.subj[k] = { c: num(x.c, 1e6), t: num(x.t, 1e6) };
   });
   if (d.mist && typeof d.mist === 'object') Object.keys(d.mist).filter(k => /^[A-Za-z0-9_-]{1,40}$/.test(k)).slice(0, 400).forEach(k => { o.mist[k] = num(d.mist[k], 1e5); });
-  if (Array.isArray(d.badges)) o.badges = d.badges.filter(b => /^[a-z0-9]{1,20}$/.test(b)).slice(0, 40);
+  if (Array.isArray(d.badges)) o.badges = d.badges.filter(b => /^[a-z0-9]{1,20}$/.test(b)).slice(0, 80);
   return o;
 }
 function cleanName_(s) {
@@ -500,7 +501,7 @@ function importNewContent() {
     return add.length;
   };
   const u = append('units', c.units.map(u => [u.subject, u.unit, u.name, u.grade, String(u.order), u.levels, true]), r => r[1], 1);
-  // 已經有的單元：如果預設題庫的關卡比較多，只把多出來的關卡名稱接在後面（老師改過的名稱不動）
+  // 已經有的單元：如果預設題庫的關卡比較多，只把多出來的關卡名稱接在後面（手動改過的名稱不動）
   const ush = sheet_('units'), un = ush.getLastRow() - 1;
   if (un > 0) {
     const def = {}; c.units.forEach(x => { def[x.unit] = String(x.levels).split('|'); });
@@ -523,8 +524,11 @@ function menuImportNew_() {
 /** 改完題目想馬上生效：清除題庫快取（不然最多 10 分鐘後自動更新）。 */
 function clearCache() {
   const cache = CacheService.getScriptCache();
-  const n = Number(cache.get('content:n') || 0), keys = ['content:n'];
-  for (let i = 0; i < n; i++) keys.push('content:' + i);
+  const keys = ['content:n', 'lb:n'];
+  for (const pre of ['content', 'lb']) {
+    const n = Number(cache.get(pre + ':n') || 0);
+    for (let i = 0; i < n; i++) keys.push(pre + ':' + i);
+  }
   cache.removeAll(keys);
 }
 

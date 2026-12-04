@@ -367,7 +367,7 @@ const ERR = {
   bad_name: '暱稱要 1 到 12 個字，只能用中文、英文、數字、空格、- 或 _。',
   bad_pin: '密碼要剛好 4 個數字。',
   name_taken: '這個暱稱已經有人用了，換一個試試看。',
-  bad_invite: '邀請碼不對，請向老師或家長確認。',
+  bad_invite: '邀請碼不對，請確認後再試。',
   bad_login: '暱稱或密碼不對。',
   locked: '密碼錯太多次了，請 15 分鐘後再試。',
   busy: '現在使用的人太多，請稍等一下再試。',
@@ -379,6 +379,8 @@ const ERR = {
   timeout: '伺服器回應太慢（超過 45 秒），請再試一次。',
   not_json: '伺服器沒有正常回應，可能是 Apps Script 部署設定有問題（存取權要選「所有人」）。',
   server: '伺服器發生錯誤，請稍後再試。',
+  auth: '登入已過期，請重新登入。',
+  slow_down: '操作太快了，請稍等一下。',
   unknown_action: '伺服器版本太舊，請更新 Apps Script 並部署新版本。',
 };
 const errMsg = (r) => (r && (ERR[r.error] || (r.error ? `發生錯誤（${r.error}）` : ''))) || ERR.network;
@@ -480,15 +482,43 @@ const todayXP = () => (S.days[dkey()] || { xp: 0 }).xp;
 const streakNow = () => (S.last === dkey() || S.last === addDays(-1)) ? S.streak : 0;
 function weekXP() { let s = 0; for (let i = 0; i < 7; i++)s += (S.days[addDays(-i)] || { xp: 0 }).xp; return s; }
 const unitDone = u => (S.prog[u.id] || []).filter(Boolean).length;
+const unitHasStar3 = u => (S.prog[u.id] || []).some(st => st >= 3);
 
-const BADGES = [
-  { id: 'first', g: '1', name: '第一次過關' },
-  { id: 'perfect', g: '★', name: '全對過關' },
-  { id: 'streak3', g: '3', name: '連續 3 天' },
-  { id: 'streak7', g: '7', name: '連續 7 天' },
-  { id: 'all3', g: '三', name: '三科都玩過' },
-  { id: 'xp500', g: '500', name: '累積 500 點' },
-];
+/* 依目前年級動態計算徽章：國小／國中依該年級進度；成人為專屬 CEFR 徽章 */
+function badgesForGrade(g = S.grade) {
+  const gUnits = UNITS.filter(u => u.range[0] <= g && g <= u.range[1]);
+  const doneLevels = gUnits.reduce((a, u) => a + unitDone(u), 0);
+  const hasPerfect = gUnits.some(unitHasStar3);
+  const st = Math.max(streakNow(), S.streak || 0);
+  const hasS3 = S.badges.includes('streak3') || st >= 3;
+  const hasS7 = S.badges.includes('streak7') || st >= 7;
+  const hasXp500 = S.badges.includes('xp500') || (S.xp || 0) >= 500;
+  if (g === 7) {
+    const cefrDone = code => gUnits.filter(u => u.id.startsWith('en-' + code + '-')).some(u => unitDone(u) > 0);
+    return [
+      { id: 'g7a1', g: 'A1', name: 'A1 啟程', desc: '完成任一成人 A1 關卡', on: cefrDone('a1') },
+      { id: 'g7a2', g: 'A2', name: 'A2 進階', desc: '完成任一成人 A2 關卡', on: cefrDone('a2') },
+      { id: 'g7b1', g: 'B1', name: 'B1 實用', desc: '完成任一成人 B1 關卡', on: cefrDone('b1') },
+      { id: 'g7b2', g: 'B2', name: 'B2 流利', desc: '完成任一成人 B2 關卡', on: cefrDone('b2') },
+      { id: 'g7c1', g: 'C1', name: 'C1 精通', desc: '完成任一成人 C1 關卡', on: cefrDone('c1') },
+      { id: 'g7perfect', g: '★', name: '全對過關', desc: '成人英文任一關拿 3 顆星', on: hasPerfect },
+      { id: 'g7done20', g: '20', name: '單字達人', desc: '成人英文累積完成 20 關', on: doneLevels >= 20 },
+      { id: 'streak7', g: '7', name: '連續 7 天', desc: '連續 7 天達成每日目標', on: hasS7 },
+    ];
+  }
+  const availSubjs = ORDER.filter(k => gUnits.some(u => u.subject === k));
+  const doneSubjs = availSubjs.filter(k => gUnits.some(u => u.subject === k && unitDone(u) > 0));
+  return [
+    { id: `g${g}first`, g: '1', name: '第一次過關', desc: `在${GRADES[g]}完成 1 關`, on: doneLevels >= 1 },
+    { id: `g${g}perfect`, g: '★', name: '全對過關', desc: `在${GRADES[g]}任一關拿 3 顆星`, on: hasPerfect },
+    { id: `g${g}done10`, g: '10', name: '闖關達人', desc: `在${GRADES[g]}累積完成 10 關`, on: doneLevels >= 10 },
+    { id: `g${g}all3`, g: '三', name: '三科都玩過', desc: `在${GRADES[g]}完成至少 3 個科目`, on: doneSubjs.length >= Math.min(3, availSubjs.length || 3) },
+    { id: `g${g}allsubj`, g: '全', name: '全科制霸', desc: `在${GRADES[g]}所有科目都過過關`, on: availSubjs.length > 0 && doneSubjs.length >= availSubjs.length },
+    { id: 'streak3', g: '3', name: '連續 3 天', desc: '連續 3 天達成每日目標', on: hasS3 },
+    { id: 'streak7', g: '7', name: '連續 7 天', desc: '連續 7 天達成每日目標', on: hasS7 },
+    { id: 'xp500', g: '500', name: '累積 500 點', desc: '總經驗值累積達 500 點', on: hasXp500 },
+  ];
+}
 function seedDemo() {
   S.demo = true;
   [55, 30, 0, 60, 50, 70].forEach((x, i) => { if (x) { const n = Math.round(x / 10); S.days[addDays(i - 6)] = { xp: x, sec: x * 10 + 40, c: n, t: n + 1 }; } });
@@ -553,13 +583,13 @@ VIEWS.loading = () => `<div class="scr center" style="justify-content:center">${
 /* ---------- 歡迎、註冊、登入 ---------- */
 VIEWS.welcome = () => `<div class="scr" style="padding-bottom:32px">
   <div class="hero">${cat('happy', 132, 'bob')}<div class="brand">虎虎學堂<small>每天 5 分鐘，國小、國中全科與成人英文一起練</small></div></div>
-  ${API ? `<button class="btn" onclick="openRegister()">我是新同學，建立帳號</button>
+  ${API ? `<button class="btn" onclick="openRegister()">建立新帳號</button>
   <button class="btn ghost" onclick="F={name:'',pin:''};go('login')">我已經有帳號，登入</button>
   <button class="linkbtn" onclick="F={name:'',grade:1,goal:50};go('guest')">先試玩，不登入</button>
   <p class="note" style="text-align:center">有帳號的話，換手機或電腦都能接著玩。</p>`
     : `<button class="btn" onclick="F={code:''};go('connect')">輸入連線碼</button>
   <button class="btn ghost" onclick="F={name:'',grade:1,goal:50};go('guest')">先試玩，不登入</button>
-  <p class="note" style="text-align:center">連線碼由家長或老師提供。連線後可以建立帳號，換裝置也能接著玩。</p>`}
+  <p class="note" style="text-align:center">請輸入管理員提供的連線碼。連線後可以建立帳號，換裝置也能接著玩。</p>`}
 </div>`;
 const gradeChips = () => `<span class="lbl">你的年級／階段？</span><div class="chips">${GRADES.map((g, i) => `<button type="button" class="chip ${F.grade === i ? 'on' : ''}" onclick="F.grade=${i};render()">${g}</button>`).join('')}</div>`;
 const goalChips = () => `<span class="lbl">每天想拿幾點經驗值？</span><div class="chips">${[[30, '輕鬆 30'], [50, '剛好 50'], [100, '認真 100']].map(([n, l]) => `<button type="button" class="chip ${F.goal === n ? 'on' : ''}" onclick="F.goal=${n};render()">${l}</button>`).join('')}</div>`;
@@ -572,7 +602,7 @@ function togglePin() {
 }
 const backBtn = (to = 'welcome') => `<button class="linkbtn" style="align-self:flex-start" onclick="go('${to}')">← 返回</button>`;
 VIEWS.connect = () => `<div class="scr" style="padding-bottom:32px">${backBtn()}
-  <div class="speech">${cat('happy', 76)}<div class="bubble">請家長或老師給你連線連結、QR 碼或連線碼。</div></div>
+  <div class="speech">${cat('happy', 76)}<div class="bubble">請輸入連線連結、QR 碼或連線碼。</div></div>
   <form class="card form" onsubmit="event.preventDefault();doConnect()" novalidate>
    <label class="lbl" for="code">連線碼</label>
    <textarea id="code" class="txt" rows="3" placeholder="貼上連線碼或連線連結" oninput="F.code=this.value" autocomplete="off" spellcheck="false">${esc(F.code || '')}</textarea>
@@ -599,6 +629,7 @@ async function doConnect() {
 }
 async function disconnect() {
   if (SESSION) await logout(true);
+  resetLB();
   API = ''; try { localStorage.removeItem('huhu-api'); } catch (e) { }
   SYNC = 'local'; confirmReset = false; confirmDisconnect = false; go(S.started ? 'parent' : 'welcome');
 }
@@ -626,7 +657,7 @@ function startGuest(demo) {
 }
 function regExtraHtml() {
   return (CONFIG.registerOpen === false ? `<div class="err" role="alert">${ERR.closed}</div>` : '') +
-    (CONFIG.inviteRequired ? field('invite', '邀請碼（向老師或家長拿）', 'maxlength="40" autocomplete="off" enterkeyhint="done"') : '');
+    (CONFIG.inviteRequired ? field('invite', '邀請碼', 'maxlength="40" autocomplete="off" enterkeyhint="done"') : '');
 }
 async function openRegister() {
   F = { name: '', pin: '', pin2: '', invite: '', grade: 1, goal: 50 }; go('register');
@@ -657,7 +688,7 @@ VIEWS.register = () => `<div class="scr" style="padding-bottom:32px">${backBtn()
    ${formErr ? `<div class="err" role="alert">${esc(formErr)}</div>` : ''}
    <button id="reg-submit" class="btn" type="submit" ${busy || CONFIG.registerOpen === false ? 'disabled' : ''}>${busy ? '建立中…' : '建立帳號'}</button>
   </form>
-  <p class="note">請記好暱稱和密碼。忘記密碼時，請家長或老師幫忙重設。</p></div>`;
+  <p class="note">請記好暱稱和密碼。忘記密碼時，請聯絡管理員協助重設。</p></div>`;
 async function doRegister() {
   if (busy) return;
   if (CONFIG.registerOpen === false) return fail(ERR.closed);
@@ -677,6 +708,7 @@ async function doRegister() {
     if (!r || !r.ok) return fail(errMsg(r));
     const carry = !SESSION && S.started && !S.demo && S.xp > 0 ? pickData(S) : null;
     SESSION = { token: r.token, uid: r.profile.id, name: r.profile.name }; store.set('huhu-session', SESSION);
+    resetLB();
     S = Object.assign(blank(), carry || {}, { started: true, name: r.profile.name, grade: F.grade, goal: F.goal, _rev: r.rev, _dirty: true, _chg: 1 });
     save(); setSync('wait'); scheduleSync(100); busy = false; go('home');
   } catch (e) { console.error(e); if (seq === formSeq) fail("程式發生錯誤：" + (e && e.message || e)); }
@@ -701,6 +733,7 @@ async function doLogin() {
     if (seq !== formSeq) return;
     if (!r || !r.ok) return fail(errMsg(r) + (r && r.error === 'bad_login' && r.left > 0 ? `（再錯 ${r.left} 次會暫時鎖住）` : ''));
     SESSION = { token: r.token, uid: r.profile.id, name: r.profile.name }; store.set('huhu-session', SESSION);
+    resetLB();
     await adoptServer(r);
     if (seq !== formSeq) return;
     busy = false; go('home');
@@ -711,13 +744,18 @@ async function logout(stay) {
     if (S._dirty && SYNC !== 'auth') { try { await sync(); } catch (e) { } }
     api('logout', { token: SESSION.token }).catch(() => { });
   }
-  SESSION = null; store.del('huhu-session'); S = blank(); SYNC = API ? 'ok' : 'local';
+  SESSION = null; store.del('huhu-session'); S = blank(); resetLB(); SYNC = API ? 'ok' : 'local';
   if (!stay) go('welcome');
 }
 
 /* ---------- 首頁 ---------- */
-function mistakeIds() {
-  return Object.entries(S.mist || {}).filter(([id, n]) => n > 0 && QID[id]).sort((a, b) => b[1] - a[1]).map(([id]) => id);
+function mistakeIds(gradeOnly = true) {
+  return Object.entries(S.mist || {}).filter(([id, n]) => {
+    if (!(n > 0 && QID[id])) return false;
+    if (!gradeOnly) return true;
+    const u = unitById(QID[id].unit);
+    return !!u && u.range[0] <= S.grade && S.grade <= u.range[1];
+  }).sort((a, b) => b[1] - a[1]).map(([id]) => id);
 }
 VIEWS.home = () => {
   const goal = S.goal || 50, t = todayXP(), st = streakNow(), pct = Math.min(1, t / goal), C = 2 * Math.PI * 34;
@@ -734,8 +772,8 @@ VIEWS.home = () => {
   }).join('');
   const banner = SYNC === 'auth' ? `<div class="banner">登入已過期，進度暫存在這台裝置。<button onclick="F={name:SESSION.name,pin:''};go('login')">重新登入</button></div>`
     : !SESSION && API ? `<div class="banner">建立帳號，換裝置也能接著玩。<button onclick="openRegister()">建立帳號</button></div>` : '';
-  const mCount = mistakeIds().length;
-  const mistCard = mCount ? `<div class="card mist-card"><div style="min-width:0"><div style="font-weight:900">錯題複習</div><div class="muted small">有 ${mCount} 題曾經答錯，練熟就能消掉！</div></div><button class="btn" onclick="startMistakeReview('home')">開始複習</button></div>` : '';
+  const mCount = mistakeIds(!showAll).length;
+  const mistCard = mCount ? `<div class="card mist-card"><div style="min-width:0"><div style="font-weight:900">錯題複習${showAll ? '' : `（${GRADES[S.grade] || ''}）`}</div><div class="muted small">有 ${mCount} 題曾經答錯，練熟就能消掉！</div></div><button class="btn" onclick="startMistakeReview('home',${!showAll})">開始複習</button></div>` : '';
   return `<div class="scr">
    <div class="top"><div><div style="font-weight:900;font-size:20px">嗨，${esc(S.name)}</div><div class="muted small">${GRADES[S.grade] || ''}　${syncBadge()}</div></div>
     <div class="pills"><span class="pill ${st ? 'fire' : 'dim'}" title="連續天數">${ICON.fire}<span class="num">${st}</span></span><span class="pill" title="總經驗值">${ICON.bolt}<span class="num">${S.xp}</span></span></div></div>
@@ -814,14 +852,14 @@ function startLesson(uid, li) {
   L = { u: uid, s: u.subject, li, queue: qs.map(q => ({ q, s: u.subject, retry: false })), idx: 0, hearts: 5, done: 0, total: qs.length, wrong: new Set(), start: Date.now(), autoplay: true };
   prepQ(); go('lesson');
 }
-function startMistakeReview(from = 'home') {
-  const ids = mistakeIds().slice(0, 8);
+function startMistakeReview(from = 'home', gradeOnly = true) {
+  const ids = mistakeIds(gradeOnly).slice(0, 8);
   if (!ids.length) return;
   const items = ids.map(id => {
     const info = QID[id], u = unitById(info.unit);
     return { q: info.q, s: u ? u.subject : 'en', retry: false };
   });
-  L = { review: true, from, u: '', s: items[0].s, li: -1, queue: items, idx: 0, hearts: 5, done: 0, total: items.length, wrong: new Set(), start: Date.now(), autoplay: true };
+  L = { review: true, from, gradeOnly: !!gradeOnly, u: '', s: items[0].s, li: -1, queue: items, idx: 0, hearts: 5, done: 0, total: items.length, wrong: new Set(), start: Date.now(), autoplay: true };
   prepQ(); go('lesson');
 }
 let shakeTimer = null;
@@ -1022,6 +1060,7 @@ document.addEventListener('keydown', e => {
   }
 });
 function finishLesson() {
+  const beforeBadges = new Set(badgesForGrade(S.grade).filter(b => b.on).map(b => b.id));
   const sec = Math.round((Date.now() - L.start) / 1000), first = L.total - L.wrong.size, perfect = L.wrong.size === 0;
   const xp = first * 10 + (L.total - first) * 5 + (perfect ? (L.review ? 15 : 20) : 0);
   const k = dkey(), d = day(k), before = d.xp;
@@ -1033,11 +1072,12 @@ function finishLesson() {
   }
   let streakUp = false;
   if (before < S.goal && d.xp >= S.goal) { S.streak = S.last === addDays(-1) ? S.streak + 1 : (S.last === k ? S.streak : 1); S.last = k; streakUp = true; }
-  const had = new Set(S.badges), earn = [];
-  const give = id => { if (!had.has(id) && !earn.includes(id)) { earn.push(id); S.badges.push(id); } };
-  if (!L.review) { give('first'); if (perfect) give('perfect'); }
-  if (streakNow() >= 3) give('streak3'); if (streakNow() >= 7) give('streak7');
-  if (ORDER.filter(s => unitsOf(s).some(u => unitDone(u))).length >= 3) give('all3'); if (S.xp >= 500) give('xp500');
+  const afterBadges = badgesForGrade(S.grade).filter(b => b.on);
+  const earn = [];
+  for (const b of afterBadges) {
+    if (!S.badges.includes(b.id)) S.badges.push(b.id);
+    if (!beforeBadges.has(b.id)) earn.push({ g: b.g, name: b.name });
+  }
   touch(); sfx('done');
   D = { xp, sec, acc: Math.round(L.total / L.queue.length * 100), stars, earn, streakUp, perfect, review: !!L.review, back: L.review ? (L.from || 'home') : 'map' };
   go('done');
@@ -1051,7 +1091,7 @@ VIEWS.done = () => {
    <div class="bigstars">${[1, 2, 3].map(n => star(n <= D.stars, '')).join('')}</div>
    <div class="tiles3"><div class="stat"><b style="color:var(--gold)">+${D.xp}</b><span>經驗值</span></div><div class="stat"><b style="color:var(--ok)">${D.acc}%</b><span>正確率</span></div><div class="stat"><b>${m}:${String(s).padStart(2, '0')}</b><span>用時</span></div></div>
    ${D.streakUp ? `<div class="newbadge">${ICON.fire.replace('currentColor', 'var(--brand)')}今天的目標達成！連續 ${streakNow()} 天</div>` : ''}
-   ${D.earn.map(id => { const b = BADGES.find(x => x.id === id); return `<div class="newbadge"><span class="badge"><span class="medal" style="width:40px;height:40px;font-size:15px">${b.g}</span></span>獲得新徽章：${b.name}</div>`; }).join('')}
+   ${D.earn.map(b => `<div class="newbadge"><span class="badge"><span class="medal" style="width:40px;height:40px;font-size:15px">${esc(b.g)}</span></span>獲得新徽章：${esc(b.name)}</div>`).join('')}
    <button class="btn" style="margin-top:8px" onclick="go('${D.back || 'map'}')">繼續</button>
   </div>`;
 };
@@ -1061,25 +1101,33 @@ VIEWS.fail = () => {
    ${cat('sad', 130)}
    <div class="big-title" style="color:var(--bad)">愛心用完了</div>
    <p class="muted" style="margin:0">沒關係，錯的題目就是要學的地方。再試一次吧！</p>
-   <button class="btn" onclick="${L.review ? `startMistakeReview('${L.from || 'home'}')` : 'startLesson(L.u,L.li)'}">再試一次</button>
+   <button class="btn" onclick="${L.review ? `startMistakeReview('${L.from || 'home'}',${L.gradeOnly !== false})` : 'startLesson(L.u,L.li)'}">再試一次</button>
    <button class="btn ghost" onclick="go('${L.review ? (L.from || 'home') : 'map'}')">${L.review ? '返回' : '回到地圖'}</button></div>`;
 };
 
 /* ---------- 排行 ---------- */
 let LB = null, LBtab = 'week', LBgrade = false, LBerr = '', LBat = 0, LBloading = false, LBcacheKey = '';
+function resetLB() { LB = null; LBerr = ''; LBat = 0; LBloading = false; LBcacheKey = ''; }
 const AVC = ['#E2725B', '#5B8DE2', '#C26BD6', '#3FAE7A', '#D9A21B', '#2BA3B5', '#D9577F'];
 const avColor = n => AVC[Array.from(String(n)).reduce((a, c) => a + c.codePointAt(0), 0) % AVC.length];
 const avatar = n => `<span class="av" style="background:${avColor(n)}">${esc(Array.from(n)[0] || '?')}</span>`;
 async function loadLB(force) {
   const key = LBgrade ? String(S.grade) : 'all';
-  if (!API || !SESSION || LBloading || (!force && LBcacheKey === key && Date.now() - LBat < 60000)) return;
-  LBloading = true; LBat = Date.now();
+  if (!API || !SESSION || LBloading || (!force && LB && LBcacheKey === key && Date.now() - LBat < 60000)) return;
+  LBloading = true; LBat = Date.now(); LBerr = '';
   if (view === 'rank') render();
   try {
     const payload = { token: SESSION.token };
     if (LBgrade) payload.grade = S.grade;
     const r = await api('leaderboard', payload);
-    if (r && r.ok) { LB = r; LBcacheKey = key; LBerr = ''; } else { LBerr = errMsg(r); LBat = 0; if (r && r.error === 'auth') setSync('auth'); }
+    if (r && r.ok && Array.isArray(r.week) && Array.isArray(r.total)) {
+      LB = r; LBcacheKey = key; LBerr = '';
+    } else {
+      LBerr = r && r.ok ? ERR.not_json : errMsg(r); LBat = 0;
+      if (r && r.error === 'auth') setSync('auth');
+    }
+  } catch (e) {
+    LBerr = ERR.network; LBat = 0;
   } finally {
     LBloading = false;
     if (view === 'rank') render();
@@ -1088,32 +1136,38 @@ async function loadLB(force) {
 function setLBGrade(on) {
   LBgrade = !!on;
   const key = LBgrade ? String(S.grade) : 'all';
-  if (LB && LBcacheKey !== key && LB.count > 50) loadLB(true);
+  if (LB && LBcacheKey !== key && (LBcacheKey !== 'all' || (LB.count || 0) > 50)) loadLB(true);
   render();
 }
 VIEWS.rank = () => {
+  const key = LBgrade ? String(S.grade) : 'all';
+  const needReload = LB && LBloading && LBcacheKey !== 'all' && LBcacheKey !== key;
   let body;
-  if (!API || !SESSION) body = `<div class="card sect"><p style="margin:0">${API ? '登入帳號後，就能看到所有同學的成績。' : '連線並登入帳號後，就能看到所有同學的成績。'}</p>
+  if (!API || !SESSION) body = `<div class="card sect"><p style="margin:0">${API ? '登入帳號後，就能看到大家的成績。' : '連線並登入帳號後，就能看到大家的成績。'}</p>
     ${API ? `<button class="btn" onclick="F={name:'',pin:''};go('login')">登入</button>` : `<button class="btn" onclick="F={code:''};go('connect')">輸入連線碼</button>`}</div>`;
-  else if (!LB) body = LBerr ? `<p class="err">${esc(LBerr)}</p><button class="btn ghost" onclick="loadLB(true)">再試一次</button>` : '<div class="card"><p class="muted" style="margin:0">載入排行榜中…</p></div>';
+  else if (SYNC === 'auth') body = `<div class="card sect"><p class="err" style="margin:0">${ERR.auth}</p><button class="btn" onclick="F={name:SESSION.name,pin:''};go('login')">重新登入</button></div>`;
+  else if (!LB || needReload) body = LBerr && !LBloading ? `<div class="card sect"><p class="err" style="margin:0">${esc(LBerr)}</p><button class="btn ghost" onclick="loadLB(true)">再試一次</button></div>` : '<div class="card"><p class="muted" style="margin:0">載入排行榜中…</p></div>';
   else {
     const mine = LBtab === 'week' ? weekXP() : S.xp;
-    let raw = (LBtab === 'week' ? LB.week : LB.total).map(p => p.me ? Object.assign({}, p, { v: Math.max(p.v, mine), g: S.grade }) : p);
+    const base = (LBtab === 'week' ? LB.week : LB.total) || [];
+    let raw = base.map(p => p.me ? Object.assign({}, p, { v: Math.max(p.v, mine), g: S.grade }) : p);
     if (LBgrade) raw = raw.filter(p => p.g === S.grade);
     const hasOutOfTop = !LBgrade && (raw.length > 50 || raw.some((p, i) => p.r !== i + 1));
     const list = hasOutOfTop ? raw : raw.slice().sort((a, b) => b.v - a.v || a.r - b.r).map((p, i) => Object.assign({}, p, { r: i + 1 }));
-    body = `<div class="rank-bar">
+    body = `${LBerr ? `<p class="err">${esc(LBerr)}</p>` : ''}
+    <div class="rank-bar">
      <div class="chips"><button class="chip ${LBtab === 'week' ? 'on' : ''}" onclick="LBtab='week';render()">本週</button><button class="chip ${LBtab === 'total' ? 'on' : ''}" onclick="LBtab='total';render()">總經驗值</button></div>
-     <div class="chips"><button class="chip ${LBgrade ? '' : 'on'}" onclick="setLBGrade(false)">全部同學</button><button class="chip ${LBgrade ? 'on' : ''}" onclick="setLBGrade(true)">${GRADES[S.grade] || '同年級'}</button></div>
+     <div class="chips"><button class="chip ${LBgrade ? '' : 'on'}" onclick="setLBGrade(false)">全部</button><button class="chip ${LBgrade ? 'on' : ''}" onclick="setLBGrade(true)">${GRADES[S.grade] || '同年級'}</button></div>
     </div>
-    <div class="card lb">${list.map(p => `<div class="lbr ${p.me ? 'me' : ''}"><span class="num" style="font-weight:700;color:${p.r <= 3 ? 'var(--brand)' : 'var(--muted)'}">${p.r}</span>${avatar(p.n)}<span style="font-weight:700;min-width:0">${esc(p.n)}${p.me ? '（你）' : ''}<span class="muted small" style="font-weight:500">　${GRADES[p.g] || ''}</span></span><span class="num" style="font-weight:700">${p.v} 點</span></div>`).join('') || `<p class="muted" style="margin:0">${LBgrade ? `${GRADES[S.grade]}還沒有同學上榜。` : '還沒有人上榜。'}</p>`}</div>
-    <p class="muted small" style="margin:0">${LBgrade ? `${GRADES[S.grade]}共 ${list.length} 位同學` : `共 ${LB.count} 位同學`}・每 2 分鐘更新一次${LBtab === 'week' ? '・本週＝最近 7 天' : ''}</p>`;
+    <div class="card lb">${list.map(p => `<div class="lbr ${p.me ? 'me' : ''}"><span class="num" style="font-weight:700;color:${p.r <= 3 ? 'var(--brand)' : 'var(--muted)'}">${p.r}</span>${avatar(p.n)}<span style="font-weight:700;min-width:0">${esc(p.n)}${p.me ? '（你）' : ''}<span class="muted small" style="font-weight:500">　${GRADES[p.g] || ''}</span></span><span class="num" style="font-weight:700">${p.v} 點</span></div>`).join('') || `<p class="muted" style="margin:0">${LBgrade ? `${GRADES[S.grade]}還沒有人上榜。` : '還沒有人上榜。'}</p>`}</div>
+    <p class="muted small" style="margin:0">${LBgrade ? `${GRADES[S.grade]}共 ${LBcacheKey === key && LB.gradeCount !== undefined ? LB.gradeCount : list.length} 人` : `共 ${LB.count || list.length} 人`}・每 2 分鐘更新一次${LBtab === 'week' ? '・本週＝最近 7 天' : ''}</p>`;
   }
+  const curBadges = badgesForGrade(S.grade);
   return `<div class="scr">
    <div class="gradebar"><h1 style="font-size:24px">排行榜</h1>${SESSION && API ? `<button class="linkbtn" onclick="loadLB(true)" ${LBloading ? 'disabled' : ''}>${LBloading ? '更新中…' : '重新整理'}</button>` : ''}</div>
    ${body}
-   <div class="sect"><h2>我的徽章</h2>
-    <div class="card badges">${BADGES.map(b => { const on = S.badges.includes(b.id); return `<div class="badge ${on ? '' : 'off'}"><span class="medal">${b.g}</span>${b.name}</div>`; }).join('')}</div></div>
+   <div class="sect"><h2>我的徽章（${GRADES[S.grade] || ''}）</h2>
+    <div class="card badges">${curBadges.map(b => `<div class="badge ${b.on ? '' : 'off'}" title="${esc(b.desc)}"><span class="medal">${esc(b.g)}</span>${esc(b.name)}</div>`).join('')}</div></div>
   </div>${nav('rank')}`;
 };
 
@@ -1131,16 +1185,17 @@ function bState() { if (!B) B = { subj: ORDER.find(k => visibleUnitsOf(k).length
 VIEWS.battle = () => {
   const b = bState();
   if (!API || !SESSION) return `<div class="scr"><h1 style="font-size:24px">連線對戰</h1>
-   <div class="card sect"><p style="margin:0">對戰要先登入帳號，才能和同學一起玩。</p>
+   <div class="card sect"><p style="margin:0">對戰要先登入帳號，才能和大家一起玩。</p>
    ${API ? `<button class="btn" onclick="F={name:'',pin:''};go('login')">登入</button>` : `<button class="btn" onclick="F={code:''};go('connect')">輸入連線碼</button>`}</div></div>${nav('battle')}`;
   const subs = ORDER.filter(k => visibleUnitsOf(k).length);
   if (!subs.includes(b.subj)) b.subj = subs[0] || 'en';
   const units = visibleUnitsOf(b.subj);
+  if (b.unit && !units.some(u => u.id === b.unit)) b.unit = '';
   return `<div class="scr">
    <h1 style="font-size:24px">連線對戰</h1>
-   <p class="muted" style="margin:0">2 到 4 位同學一起回答同一組題目，答對最多的人贏；一樣多就比誰先完成。</p>
+   <p class="muted" style="margin:0">2 到 4 人一起回答同一組題目，答對最多的人贏；一樣多就比誰先完成。</p>
    ${b.err ? `<p class="err">${esc(b.err)}</p>` : ''}
-   <div class="card sect"><h2>加入同學的房間</h2>
+   <div class="card sect"><h2>加入房間</h2>
     <form class="row" onsubmit="event.preventDefault();joinRoom()" novalidate><input id="bcode" class="txt" inputmode="numeric" enterkeyhint="go" autocomplete="off" maxlength="4" placeholder="4 位數房號" value="${esc(b.code)}" oninput="B.code=this.value.replace(/\D/g,'').slice(0,4);this.value=B.code"><button class="btn" type="submit" style="width:auto;flex:none;padding-inline:24px" ${busy ? 'disabled' : ''}>加入</button></form></div>
    <div class="card sect"><h2>開新房間</h2>
     <div class="chips">${subs.map(k => `<button class="chip ${b.subj === k ? 'on' : ''}" onclick="B.subj='${k}';B.unit='';render()">${subjName(k)}</button>`).join('')}</div>
@@ -1212,10 +1267,10 @@ VIEWS.room = () => {
   return `<div class="scr">
    <div class="maphead" style="background:${u ? SUBJECTS[u.subject].color : 'var(--brand)'}"><div><div class="small" style="opacity:.9;font-weight:700">連線對戰・${r.qids.length} 題</div><h2>${esc(u ? u.name : '')}</h2></div><button class="back" onclick="leaveBattle()">離開</button></div>
    <div class="card center" style="padding:20px">${cd !== null ? `<div class="muted">準備開始</div><div class="roomcode num">${cd > 0 ? cd : 'GO!'}</div>`
-      : `<div class="muted">房號</div><div class="roomcode num">${r.code}</div><button type="button" class="copy-btn" onclick="copyText('${r.code}',this)">複製房號</button><p class="muted small" style="margin:0">請同學到「對戰」頁輸入這個房號</p>`}</div>
+      : `<div class="muted">房號</div><div class="roomcode num">${r.code}</div><button type="button" class="copy-btn" onclick="copyText('${r.code}',this)">複製房號</button><p class="muted small" style="margin:0">請對方到「對戰」頁輸入這個房號</p>`}</div>
    ${B.err ? `<p class="err">${esc(B.err)}</p>` : ''}
    <div class="sect"><h2>已加入（${r.players.length} / 4）</h2><div class="card lb">${playerRows(r, false)}</div></div>
-   ${cd === null ? (r.host ? `<button class="btn" onclick="hostStart()" ${r.players.length < 2 || busy ? 'disabled' : ''}>${r.players.length < 2 ? '等同學加入…' : '開始對戰'}</button>` : '<p class="muted" style="text-align:center;margin:0">等房主按「開始對戰」…</p>') : ''}
+   ${cd === null ? (r.host ? `<button class="btn" onclick="hostStart()" ${r.players.length < 2 || busy ? 'disabled' : ''}>${r.players.length < 2 ? '等待其他人加入…' : '開始對戰'}</button>` : '<p class="muted" style="text-align:center;margin:0">等房主按「開始對戰」…</p>') : ''}
   </div>`;
 };
 function startBattle() {
@@ -1257,7 +1312,7 @@ VIEWS.bresult = () => {
   const r = B.room, end = r.st === 'end' && B.reward, win = end && B.reward.rank === 1;
   return `<div class="scr center" style="justify-content:center;padding-bottom:32px">
    ${cat(win ? 'joy' : 'happy', 110, 'bob')}
-   <div class="big-title">${!end ? '等其他同學完成…' : win ? '你贏了！' : `第 ${B.reward.rank} 名`}</div>
+   <div class="big-title">${!end ? '等其他人完成…' : win ? '你贏了！' : `第 ${B.reward.rank} 名`}</div>
    <div class="card lb" style="align-self:stretch">${playerRows(r, true)}</div>
    ${end ? `<div class="newbadge">${ICON.bolt.replace('currentColor', 'var(--gold)')}獲得 ${B.reward.xp} 點經驗值${win ? '（含勝利獎勵 10 點）' : ''}</div>` : `<p class="muted small" style="margin:0">你答對 ${L ? L.score : 0} 題，已經先拿到 ${B.base} 點經驗值。</p>`}
    <button class="btn" onclick="leaveBattle()">${end ? '再來一場' : '先離開'}</button>
@@ -1268,9 +1323,11 @@ VIEWS.bresult = () => {
 VIEWS.parent = () => {
   const days = []; for (let i = 6; i >= 0; i--) { const k = addDays(-i), d = new Date(); d.setDate(d.getDate() - i); const sec = (S.days[k] || {}).sec || 0; days.push({ lab: i === 0 ? '今天' : '週' + '日一二三四五六'[d.getDay()], min: sec > 0 ? Math.max(1, Math.round(sec / 60)) : 0 }); }
   const max = Math.max(10, ...days.map(d => d.min)), total = days.reduce((a, d) => a + d.min, 0), active = days.filter(d => d.min > 0).length;
-  const acc = ORDER.filter(k => unitsOf(k).length).map(k => { const s = S.subj[k] || { c: 0, t: 0 }, p = s.t ? Math.round(s.c / s.t * 100) : null; return `<div class="acc"><b>${subjName(k)}</b><div class="accbar"><i style="width:${p || 0}%;background:${SUBJECTS[k].color}"></i></div><span class="num" style="text-align:right;font-weight:700">${p === null ? '—' : p + '%'}</span></div>`; }).join('');
-  const top = Object.entries(S.mist).filter(([id]) => QID[id]).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id, n]) => {
-    const { q, unit } = QID[id], u = unitById(unit), s = SUBJECTS[u ? u.subject : 'en'];
+  const gSubjs = ORDER.filter(k => unitsOf(k).some(u => u.range[0] <= S.grade && S.grade <= u.range[1]));
+  const acc = (gSubjs.length ? gSubjs : ORDER.filter(k => unitsOf(k).length)).map(k => { const s = S.subj[k] || { c: 0, t: 0 }, p = s.t ? Math.round(s.c / s.t * 100) : null; return `<div class="acc"><b>${subjName(k)}</b><div class="accbar"><i style="width:${p || 0}%;background:${SUBJECTS[k].color}"></i></div><span class="num" style="text-align:right;font-weight:700">${p === null ? '—' : p + '%'}</span></div>`; }).join('');
+  const gMistIds = mistakeIds(true);
+  const top = gMistIds.slice(0, 3).map(id => {
+    const n = S.mist[id], { q, unit } = QID[id], u = unitById(unit), s = SUBJECTS[u ? u.subject : 'en'];
     const ans = q.t === 'listen' ? `${q.a} ${q.say}` : q.a !== undefined ? q.a : q.w !== undefined ? q.w : q.k !== undefined ? q.k + '/' + q.d : q.pairs ? q.pairs.map(p => `${p[0]}=${p[1]}`).join('、') : '配對題';
     return `<div class="mist"><span class="tag" style="background:${s.color}">${u ? subjName(u.subject, u.range[0]) : s.name}</span><div style="flex:1;min-width:0">${fmt(esc(q.p))}<div class="muted small">錯 ${n} 次・正確答案：${fmt(esc(ans))}</div></div></div>`;
   }).join('');
@@ -1284,11 +1341,11 @@ VIEWS.parent = () => {
    <div class="tiles3"><div class="stat"><b>${total}</b><span>本週分鐘</span></div><div class="stat"><b>${active}<span style="font-size:15px;color:var(--muted)"> / 7</span></b><span>有練習的天數</span></div><div class="stat"><b style="color:var(--brand)">${streakNow()}</b><span>連續天數</span></div></div>
    <div class="card sect"><h2>最近 7 天練習時間（分鐘）</h2>
     <div class="bars">${days.map(d => `<div class="barc"><span class="v">${d.min}</span><i class="${d.min ? '' : 'zero'}" style="height:${d.min / max * 110}px"></i><span class="muted">${d.lab}</span></div>`).join('')}</div></div>
-   <div class="card sect"><h2>各科正確率</h2>${acc}</div>
-   <div class="card sect"><h2>最常錯的題目</h2>${top || '<p class="muted" style="margin:0">還沒有錯題紀錄。</p>'}${mistakeIds().length ? `<button class="btn" onclick="startMistakeReview('parent')">馬上練習錯題（共 ${mistakeIds().length} 題）</button>` : ''}</div>
+   <div class="card sect"><h2>各科正確率（${GRADES[S.grade] || ''}）</h2>${acc}</div>
+   <div class="card sect"><h2>最常錯的題目（${GRADES[S.grade] || ''}）</h2>${top || `<p class="muted" style="margin:0">${GRADES[S.grade] || ''}還沒有錯題紀錄。</p>`}${gMistIds.length ? `<button class="btn" onclick="startMistakeReview('parent',true)">馬上練習錯題（共 ${gMistIds.length} 題）</button>` : ''}</div>
    <div class="card sect"><h2>年級</h2>
-    <div class="chips">${GRADES.map((g, i) => `<button class="chip ${S.grade === i ? 'on' : ''}" onclick="S.grade=${i};touch();render()">${g}</button>`).join('')}</div>
-    <p class="note">首頁會優先顯示這個年級的單元。</p></div>
+    <div class="chips">${GRADES.map((g, i) => `<button class="chip ${S.grade === i ? 'on' : ''}" onclick="S.grade=${i};LBat=0;touch();render()">${g}</button>`).join('')}</div>
+    <p class="note">首頁與徽章會跟著這個年級切換。</p></div>
    <div class="card sect"><h2>每日目標</h2>
     <div class="chips">${[30, 50, 100].map(n => `<button class="chip ${S.goal === n ? 'on' : ''}" onclick="S.goal=${n};touch();render()">${n} 點</button>`).join('')}</div>
     <p class="note">一關大約 5 分鐘，可拿 40 到 70 點。</p></div>
