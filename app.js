@@ -266,18 +266,21 @@ function syncBadge() {
 window.addEventListener('online', () => scheduleSync(200));
 setInterval(() => { if (S._dirty) scheduleSync(0); }, 60000);
 
-async function adoptServer(r) {
-  // r: {profile, rev, data}
-  const local = loadLocal();
-  if (local._dirty && local.started) {
-    S = Object.assign(merge(local, r.data), { started: true, _rev: r.rev, _dirty: true, _chg: local._chg + 1 });
+async function adoptServer(r, live) {
+  // r: {profile, rev, data}。live = 開啟網頁時背景讀取：這段時間學生可能已經答完題、甚至已經存檔，
+  // 所以要拿「現在畫面上的進度」來合併，不能直接用伺服器的舊資料蓋掉。
+  const cur = live && S.started ? S : loadLocal();
+  if (r.data && cur.started) {
+    const newer = (cur._rev || 0) > (r.rev || 0);
+    S = Object.assign(merge(cur, r.data), { started: true, _rev: Math.max(r.rev || 0, cur._rev || 0), _dirty: !!cur._dirty, _chg: (cur._chg || 0) + 1 });
+    if (newer) S._dirty = cur._dirty; // 伺服器回來的是比較舊的版本，什麼都不用補
   } else if (r.data) {
     S = Object.assign(blank(), r.data, { started: true, _rev: r.rev, _dirty: false });
   } else {
-    S = Object.assign(local.started ? local : blank(), { started: true, _rev: r.rev });
+    S = Object.assign(cur.started ? cur : blank(), { started: true, _rev: Math.max(r.rev || 0, cur._rev || 0) });
   }
   S.name = r.profile.name; if (!r.data) { S.grade = r.profile.grade; S.goal = r.profile.goal; }
-  save(); setSync('ok'); if (S._dirty) scheduleSync(300);
+  save(); setSync(S._dirty ? 'wait' : 'ok'); if (S._dirty) scheduleSync(300);
 }
 
 const day = k => S.days[k] || (S.days[k] = { xp: 0, sec: 0, c: 0, t: 0 });
@@ -913,7 +916,7 @@ async function boot() {
   if (SESSION) {
     try {
       const r = await api('load', { token: SESSION.token });
-      if (r && r.ok) { await adoptServer(r); if (view !== 'lesson') { view = 'home'; render(); } }
+      if (r && r.ok) { await adoptServer(r, true); if (view === 'welcome' || view === 'loading') view = 'home'; if (view !== 'lesson') render(); }
       else if (r && r.error === 'auth') { setSync('auth'); render(); }
       else setSync('bad');
     } catch (e) { setSync('bad'); }

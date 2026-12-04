@@ -33,6 +33,7 @@ const LIMITS = {
   maxBodyChars: 60000,      // 單次請求大小上限
   maxDataChars: 40000,      // 進度資料大小上限
   maxXpPerSave: 600,        // 單次存檔經驗值最多增加多少
+  maxXpFirstSave: 20000,    // 新帳號第一次存檔（帶入試玩進度）最多多少
   sessionDays: 30,          // 登入有效天數
   powPrefix: '000',         // 註冊運算難度（0 越多越難）
   hashRounds: 300,          // 密碼雜湊次數
@@ -186,7 +187,8 @@ function save_(r) {
     const v = sh.getRange(row, 1, 1, UCOLS).getValues()[0];
     const rev = Number(v[U.rev]) || 0;
     if (Number(r.baseRev) !== rev) return err_('conflict', { rev: rev, data: parse_(v[U.data]) });
-    if (clean.xp - (Number(v[U.xp]) || 0) > LIMITS.maxXpPerSave) return err_('bad_data');
+    // 第一次存檔可能帶著試玩時的進度，額度放寬
+    if (clean.xp - (Number(v[U.xp]) || 0) > (rev === 0 ? LIMITS.maxXpFirstSave : LIMITS.maxXpPerSave)) return err_('bad_data');
     sh.getRange(row, U.grade + 1, 1, 2).setValues([[clean.grade, clean.goal]]);
     sh.getRange(row, U.rev + 1, 1, 5).setValues([[rev + 1, clean.xp, clean.streak, new Date(), json]]);
     return ok_({ rev: rev + 1 });
